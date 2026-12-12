@@ -298,6 +298,31 @@ impl Drop for ManagedProcessTree {
     }
 }
 
+/// Clears `HANDLE_FLAG_INHERIT` on the current process's stdin/stdout/stderr handles on Windows
+/// before spawning a detached background daemon so `CreateProcessW(..., bInheritHandles = TRUE, ...)`
+/// never leaks caller pipe handles (e.g., `Command::output()` or Agent `execSync`) into the daemon.
+pub fn disable_std_handle_inheritance() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+
+        for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: Clearing HANDLE_FLAG_INHERIT on standard handles only affects handle duplication into future child processes.
+            unsafe {
+                let h = GetStdHandle(kind);
+                if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                    let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+    }
+}
+
 /// Runs a short-lived interactive command inside a real OS PTY (Unix PTY / Windows ConPTY)
 /// to verify terminal resize and output streaming (`M0-T07` / `TS-XPLAT-03`).
 pub fn run_pty_smoke_command(program: &str, args: &[&str]) -> Result<String> {
@@ -331,15 +356,23 @@ pub fn run_pty_smoke_command(program: &str, args: &[&str]) -> Result<String> {
         })
         .context("failed to resize PTY")?;
 
-    // Obtain writer briefly to ensure stdin pipe is valid, then drop so EOF can settle if needed.
+    let mut reader = pair.master.try_clone_reader().context("clone PTY reader")?;
+    let reader_thread = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = reader.read_to_string(&mut out);
+        out
+    });
+
+    // Obtain writer briefly to ensure stdin pipe is valid, then drop it.
     let writer = pair.master.take_writer().context("take PTY writer")?;
     drop(writer);
 
-    let mut reader = pair.master.try_clone_reader().context("clone PTY reader")?;
-    let mut output = String::new();
-    let _ = reader.read_to_string(&mut output);
     let _ = child.wait();
-    // Flush unused Write trait import warning cleanly
+    // Allow Windows ConPTY conhost buffer to flush final bytes before ClosePseudoConsole (`drop(pair.master)`).
+    std::thread::sleep(Duration::from_millis(40));
+    drop(pair.master);
+
+    let output = reader_thread.join().unwrap_or_default();
     let _ = std::io::sink().flush();
     Ok(output)
 }

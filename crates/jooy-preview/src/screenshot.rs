@@ -108,23 +108,27 @@ pub async fn capture_loopback_screenshot_png(
         cmd.arg("--no-sandbox").arg("--disable-dev-shm-usage");
     }
 
+    let stderr_log_path = work_dir.join("browser-stderr.log");
+    let stderr_file = std::fs::File::create(&stderr_log_path)
+        .context("create ephemeral browser stderr log file")?;
+
     cmd.arg(target_url.as_str())
+        .kill_on_drop(true)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr_file));
 
     let started = Instant::now();
-    let out = tokio::time::timeout(Duration::from_secs(15), cmd.output())
+    let status = tokio::time::timeout(Duration::from_secs(15), cmd.status())
         .await
         .context("headless browser screenshot timed out after 15s")?
         .with_context(|| format!("failed to launch browser {}", browser_bin.display()))?;
 
     if !output_png.is_file() {
+        let stderr_text = std::fs::read_to_string(&stderr_log_path).unwrap_or_default();
         bail!(
-            "browser exited (status={}) without writing screenshot {}: stderr={}",
-            out.status,
-            output_png.display(),
-            String::from_utf8_lossy(&out.stderr)
+            "browser exited (status={status}) without writing screenshot {}: stderr={stderr_text}",
+            output_png.display()
         );
     }
 

@@ -218,7 +218,7 @@ async fn open_platform_stream(endpoint: &str) -> Result<Box<dyn AsyncIpcStream>>
         loop {
             match ClientOptions::new().open(endpoint) {
                 Ok(client) => return Ok(Box::new(client)),
-                Err(err) if err.raw_os_error() == Some(231) && attempts < 20 => {
+                Err(err) if err.raw_os_error() == Some(231) && attempts < 100 => {
                     attempts += 1;
                     tokio::time::sleep(Duration::from_millis(15)).await;
                 }
@@ -232,6 +232,8 @@ async fn open_platform_stream(endpoint: &str) -> Result<Box<dyn AsyncIpcStream>>
 }
 
 fn spawn_detached_daemon_process(exe: &Path, jooy_home: &Path) -> Result<()> {
+    jooy_runtime::disable_std_handle_inheritance();
+
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("daemon")
         .arg("--foreground")

@@ -472,9 +472,11 @@ mod tests {
         }
 
         let on_disk = std::fs::read_to_string(&bindings_path)
-            .expect("apps/desktop/src/generated/bindings.ts must exist");
+            .expect("apps/desktop/src/generated/bindings.ts must exist")
+            .replace("\r\n", "\n");
         assert_eq!(
-            on_disk, generated,
+            on_disk,
+            generated.replace("\r\n", "\n"),
             "TypeScript bindings drifted! Re-run with JOOY_UPDATE_BINDINGS=1 cargo test -p jooy-types"
         );
     }
