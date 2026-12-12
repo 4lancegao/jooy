@@ -10,7 +10,7 @@
 3. **macOS · Linux · Windows 真开箱即用**：内置托管运行时（`jooy-runtime`）与 `git2`，全新裸机无需手工安装 Node、pnpm、Git 或 Chrome 即可开箱跑通，并提供全离线完整安装包（Full Bundle）。
 4. **面向电商等复杂全栈场景可扩展**：核心原生支持多服务编排（`storefront` + `admin` + `api`）、代码与数据库快照联动回滚、本地签名 Webhook 模拟、`sandbox`/`live` 资金与密钥隔离以及可插拔 **Domain Pack**。
 
-> 🚧 当前处于**调研与架构规划评审阶段**，按计划先评审合并文档 PR，再进入 M0 实施。完整文档入口见 [docs/README.md](./docs/README.md)。
+> 🚧 当前状态：**M0（工程骨架、契约类型链、跨平台 Daemon IPC、三平台 CI 与四项 Spike 技术验证）已完成**，下一步进入 M1（Headless 核心引擎与开箱即用运行时）。完整文档入口见 [docs/README.md](./docs/README.md)，技术验证报告见 `docs/spikes/`。
 
 ## 文档总览
 

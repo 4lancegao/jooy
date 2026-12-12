@@ -1,6 +1,27 @@
+# Rust / Cargo
 /target
+**/*.rs.bk
+
+# Node / pnpm
 node_modules/
 dist/
+!apps/desktop/dist/
+apps/desktop/dist/*
+!apps/desktop/dist/.gitkeep
+*.tsbuildinfo
+.pnpm-debug.log*
+
+# Tauri
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+
+# Jooy local runtime & temp artifacts
+.jooy/
+packages/pi-runtime/deployed/
+
+# OS / Editor
 .DS_Store
+Thumbs.db
 *.log
 .env
+.env.*

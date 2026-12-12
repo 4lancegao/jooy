@@ -1,0 +1,4 @@
+packages:
+  - "packages/*"
+  - "preview-inject"
+  - "apps/*"

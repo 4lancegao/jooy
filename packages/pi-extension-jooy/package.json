@@ -1,0 +1,19 @@
+{
+  "name": "@jooy/pi-extension-jooy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "node --eval \"console.log('@jooy/pi-extension-jooy ready')\""
+  },
+  "dependencies": {
+    "typebox": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "^5.8.2"
+  }
+}

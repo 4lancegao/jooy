@@ -1,0 +1,79 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/jooy-types",
+  "crates/jooy-runtime",
+  "crates/jooy-core",
+  "crates/jooy-preview",
+  "crates/jooy-agent-host",
+  "crates/jooy-integrations",
+  "crates/jooy-api",
+  "crates/jooy-client",
+  "crates/jooy-mcp",
+  "crates/jooy-cli",
+  "apps/desktop/src-tauri",
+]
+# Default members exclude the Tauri GUI crate so headless Linux builds work without GTK/WebKitGTK installed.
+default-members = [
+  "crates/jooy-types",
+  "crates/jooy-runtime",
+  "crates/jooy-core",
+  "crates/jooy-preview",
+  "crates/jooy-agent-host",
+  "crates/jooy-integrations",
+  "crates/jooy-api",
+  "crates/jooy-client",
+  "crates/jooy-mcp",
+  "crates/jooy-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/4lancegao/jooy"
+rust-version = "1.95"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[workspace.dependencies]
+jooy-types = { path = "crates/jooy-types" }
+jooy-runtime = { path = "crates/jooy-runtime" }
+jooy-core = { path = "crates/jooy-core" }
+jooy-preview = { path = "crates/jooy-preview" }
+jooy-agent-host = { path = "crates/jooy-agent-host" }
+jooy-integrations = { path = "crates/jooy-integrations" }
+jooy-api = { path = "crates/jooy-api" }
+jooy-client = { path = "crates/jooy-client" }
+jooy-mcp = { path = "crates/jooy-mcp" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
+clap = { version = "4.5", features = ["derive", "env"] }
+futures-util = "0.3"
+http = "1"
+portable-pty = "0.9"
+proptest = "1"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+rmcp = { version = "3.13", features = ["server"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-serde = "=0.0.16"
+specta-typescript = { version = "=0.0.16", features = ["serde"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.28"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"

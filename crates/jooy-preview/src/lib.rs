@@ -1,0 +1,480 @@
+//! Local preview reverse proxy with HTML script injection, same-origin multi-service
+//! `proxy_routes` forwarding, Local Dev Cookie adaptation (for Tauri WebKit/WebView2 iframes),
+//! and bidirectional HMR WebSocket passthrough (`M0-T05` / `M1-T09a`).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::State;
+use axum::extract::ws::{
+    Message as AxumWsMessage, WebSocket, WebSocketUpgrade, rejection::WebSocketUpgradeRejection,
+};
+use axum::http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
+use axum::response::IntoResponse;
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message as TungsteniteMessage;
+
+pub mod screenshot;
+
+pub const INJECT_SCRIPT_PATH: &str = "/__jooy/inject.js";
+pub const INJECT_TAG: &str = r#"<script src="/__jooy/inject.js" data-jooy-injected="1"></script>"#;
+
+/// Same-origin route forwarding rule (e.g., `/api` -> `127.0.0.1:32102`).
+#[derive(Debug, Clone)]
+pub struct SameOriginRoute {
+    pub path_prefix: String,
+    pub target_origin: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreviewProxyConfig {
+    pub primary_upstream: String,
+    pub routes: Vec<SameOriginRoute>,
+    pub inject_script_source: String,
+}
+
+#[derive(Clone)]
+struct ProxyState {
+    cfg: Arc<PreviewProxyConfig>,
+    client: reqwest::Client,
+}
+
+pub struct RunningPreviewProxy {
+    pub listen_addr: SocketAddr,
+    task: JoinHandle<()>,
+}
+
+impl RunningPreviewProxy {
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.listen_addr)
+    }
+
+    pub fn stop(self) {
+        self.task.abort();
+    }
+}
+
+/// Adapts upstream `Set-Cookie` headers for loopback HTTP iframe previews (`127.0.0.1`)
+/// so WKWebView / WebKitGTK / WebView2 persist `HttpOnly` admin login and cart session cookies (`P0-8`).
+pub fn adapt_set_cookie_for_local_dev(raw_cookie: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut saw_samesite = false;
+
+    for segment in raw_cookie.split(';') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("secure") {
+            // Strip `Secure` on plain HTTP 127.0.0.1 loopback proxy so WebKit doesn't drop it.
+            continue;
+        }
+        if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("samesite=") {
+            saw_samesite = true;
+            parts.push("SameSite=Lax".to_owned());
+            continue;
+        }
+        parts.push(trimmed.to_owned());
+    }
+
+    if !saw_samesite {
+        parts.push("SameSite=Lax".to_owned());
+    }
+    parts.join("; ")
+}
+
+/// Injects `<script src="/__jooy/inject.js">` into an HTML document without corrupting non-HTML payloads.
+pub fn inject_script_into_html(html: &str) -> String {
+    if html.contains(INJECT_SCRIPT_PATH) {
+        return html.to_owned();
+    }
+    if let Some(pos) = html.to_ascii_lowercase().find("</head>") {
+        let mut out = String::with_capacity(html.len() + INJECT_TAG.len());
+        out.push_str(&html[..pos]);
+        out.push_str(INJECT_TAG);
+        out.push_str(&html[pos..]);
+        return out;
+    }
+    if let Some(pos) = html.to_ascii_lowercase().find("</body>") {
+        let mut out = String::with_capacity(html.len() + INJECT_TAG.len());
+        out.push_str(&html[..pos]);
+        out.push_str(INJECT_TAG);
+        out.push_str(&html[pos..]);
+        return out;
+    }
+    format!("{INJECT_TAG}{html}")
+}
+
+/// Starts a local preview reverse proxy bound to `bind_addr` (e.g. `127.0.0.1:0`).
+pub async fn start_preview_proxy(
+    bind_addr: SocketAddr,
+    cfg: PreviewProxyConfig,
+) -> Result<RunningPreviewProxy> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("build preview reqwest client")?;
+
+    let state = ProxyState {
+        cfg: Arc::new(cfg),
+        client,
+    };
+
+    let app = Router::new()
+        .route(INJECT_SCRIPT_PATH, axum::routing::get(serve_inject_js))
+        .fallback(proxy_handler)
+        .with_state(state);
+
+    let listener = TcpListener::bind(bind_addr)
+        .await
+        .with_context(|| format!("bind preview proxy on {bind_addr}"))?;
+    let listen_addr = listener.local_addr()?;
+
+    let task = tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            tracing::error!(error = %err, "preview proxy server error");
+        }
+    });
+
+    Ok(RunningPreviewProxy { listen_addr, task })
+}
+
+async fn serve_inject_js(State(state): State<ProxyState>) -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/javascript; charset=utf-8"),
+        )],
+        state.cfg.inject_script_source.clone(),
+    )
+}
+
+fn select_upstream<'a>(cfg: &'a PreviewProxyConfig, path: &str) -> &'a str {
+    for route in &cfg.routes {
+        if path == route.path_prefix
+            || path.starts_with(&format!("{}/", route.path_prefix.trim_end_matches('/')))
+        {
+            return route.target_origin.as_str();
+        }
+    }
+    cfg.primary_upstream.as_str()
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+async fn proxy_handler(
+    State(state): State<ProxyState>,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map_or("/", |pq| pq.as_str())
+        .to_owned();
+    let path = req.uri().path().to_owned();
+    let upstream_base = select_upstream(&state.cfg, &path)
+        .trim_end_matches('/')
+        .to_owned();
+
+    if is_websocket_upgrade(req.headers())
+        && let Ok(ws_upgrade) = ws
+    {
+        let ws_base = if let Some(rest) = upstream_base.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = upstream_base.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            format!("ws://{upstream_base}")
+        };
+        let ws_target = format!("{ws_base}{path_and_query}");
+        return ws_upgrade
+            .on_upgrade(move |client_ws| bridge_websocket(client_ws, ws_target))
+            .into_response();
+    }
+
+    let target_url = format!("{upstream_base}{path_and_query}");
+    let method = req.method().clone();
+    let req_headers = req.headers().clone();
+
+    let body_bytes = match to_bytes(req.into_body(), 32 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(err) => {
+            return Response::builder()
+                .status(StatusCode::PAYLOAD_TOO_LARGE)
+                .body(Body::from(format!("request body too large: {err}")))
+                .unwrap();
+        }
+    };
+
+    let mut upstream_req = state.client.request(method, &target_url);
+    for (name, val) in &req_headers {
+        if name == header::HOST
+            || name == header::ACCEPT_ENCODING
+            || name == header::CONTENT_LENGTH
+            || name == header::CONNECTION
+        {
+            continue;
+        }
+        upstream_req = upstream_req.header(name, val);
+    }
+    // Force uncompressed upstream response so HTML script injection is deterministic (`M0-T05`).
+    upstream_req = upstream_req.header(header::ACCEPT_ENCODING, "identity");
+    upstream_req = upstream_req.body(body_bytes);
+
+    let upstream_resp = match upstream_req.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(Body::from(format!(
+                    "upstream dev server unreachable: {err}"
+                )))
+                .unwrap();
+        }
+    };
+
+    let status = upstream_resp.status();
+    let resp_headers = upstream_resp.headers().clone();
+    let is_html = resp_headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+
+    let raw_bytes = match upstream_resp.bytes().await {
+        Ok(b) => b,
+        Err(err) => {
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(Body::from(format!("error reading upstream body: {err}")))
+                .unwrap();
+        }
+    };
+
+    let final_body = if is_html {
+        let html = String::from_utf8_lossy(&raw_bytes);
+        bytes::Bytes::from(inject_script_into_html(&html))
+    } else {
+        raw_bytes
+    };
+
+    let mut builder = Response::builder().status(status);
+    for (name, val) in &resp_headers {
+        if name == header::CONTENT_LENGTH
+            || name == header::TRANSFER_ENCODING
+            || name == header::CONTENT_ENCODING
+        {
+            continue;
+        }
+        if name == header::SET_COOKIE
+            && let Ok(cookie_str) = val.to_str()
+        {
+            let adapted = adapt_set_cookie_for_local_dev(cookie_str);
+            if let Ok(hv) = HeaderValue::from_str(&adapted) {
+                builder = builder.header(header::SET_COOKIE, hv);
+                continue;
+            }
+        }
+        builder = builder.header(name, val);
+    }
+
+    builder
+        .body(Body::from(final_body))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+async fn bridge_websocket(client_ws: WebSocket, upstream_url: String) {
+    let Ok((upstream_ws, _)) = tokio_tungstenite::connect_async(&upstream_url).await else {
+        tracing::warn!(upstream_url, "failed to connect upstream HMR WebSocket");
+        return;
+    };
+
+    let (mut client_tx, mut client_rx) = client_ws.split();
+    let (mut upstream_tx, mut upstream_rx) = upstream_ws.split();
+
+    let c2u = async move {
+        while let Some(Ok(msg)) = client_rx.next().await {
+            let mapped = match msg {
+                AxumWsMessage::Text(t) => TungsteniteMessage::Text(t.as_str().into()),
+                AxumWsMessage::Binary(b) => TungsteniteMessage::Binary(b),
+                AxumWsMessage::Ping(p) => TungsteniteMessage::Ping(p),
+                AxumWsMessage::Pong(p) => TungsteniteMessage::Pong(p),
+                AxumWsMessage::Close(_) => {
+                    let _ = upstream_tx.close().await;
+                    break;
+                }
+            };
+            if upstream_tx.send(mapped).await.is_err() {
+                break;
+            }
+        }
+    };
+
+    let u2c = async move {
+        while let Some(Ok(msg)) = upstream_rx.next().await {
+            let mapped = match msg {
+                TungsteniteMessage::Text(t) => AxumWsMessage::Text(t.as_str().into()),
+                TungsteniteMessage::Binary(b) => AxumWsMessage::Binary(b),
+                TungsteniteMessage::Ping(p) => AxumWsMessage::Ping(p),
+                TungsteniteMessage::Pong(p) => AxumWsMessage::Pong(p),
+                TungsteniteMessage::Close(_) => break,
+                TungsteniteMessage::Frame(_) => continue,
+            };
+            if client_tx.send(mapped).await.is_err() {
+                break;
+            }
+        }
+    };
+
+    tokio::select! {
+        () = c2u => {},
+        () = u2c => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::routing::get;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn ts_int_07_html_injection_same_origin_api_cookie_adaptation_and_ws_hmr() {
+        // 1. Mock frontend upstream (HTML + HMR WebSocket)
+        let frontend_app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><head><title>Storefront</title></head><body><h1>Shop</h1></body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/hmr",
+                get(|ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(|mut socket| async move {
+                        while let Some(Ok(AxumWsMessage::Text(txt))) = socket.recv().await {
+                            let _ = socket
+                                .send(AxumWsMessage::Text(format!("hmr-ack:{txt}").into()))
+                                .await;
+                        }
+                    })
+                }),
+            );
+        let fe_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fe_addr = fe_listener.local_addr().unwrap();
+        let fe_task = tokio::spawn(async move {
+            let _ = axum::serve(fe_listener, frontend_app).await;
+        });
+
+        // 2. Mock commerce API upstream (JSON + Secure/SameSite=None Set-Cookie)
+        let api_app = Router::new().route(
+            "/api/cart",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (
+                            header::SET_COOKIE,
+                            "cart_sid=abc123; Path=/; HttpOnly; Secure; SameSite=None",
+                        ),
+                    ],
+                    r#"{"items":[{"sku":"TSHIRT-BLK-M","price_cents":2900}]}"#,
+                )
+            }),
+        );
+        let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let api_task = tokio::spawn(async move {
+            let _ = axum::serve(api_listener, api_app).await;
+        });
+
+        // 3. Start Jooy Preview Proxy
+        let proxy = start_preview_proxy(
+            "127.0.0.1:0".parse().unwrap(),
+            PreviewProxyConfig {
+                primary_upstream: format!("http://{fe_addr}"),
+                routes: vec![SameOriginRoute {
+                    path_prefix: "/api".to_owned(),
+                    target_origin: format!("http://{api_addr}"),
+                }],
+                inject_script_source: "window.__JOOY_PREVIEW_READY__ = true;".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let http = reqwest::Client::new();
+
+        // Assert A: HTML has `/__jooy/inject.js` injected right before `</head>`
+        let html_resp = http
+            .get(format!("{}/", proxy.base_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(html_resp.status(), StatusCode::OK);
+        let html_body = html_resp.text().await.unwrap();
+        assert!(html_body.contains(INJECT_TAG));
+        assert!(html_body.contains("<title>Storefront</title>"));
+
+        // Assert B: `/__jooy/inject.js` is served directly
+        let js_body = http
+            .get(format!("{}{INJECT_SCRIPT_PATH}", proxy.base_url()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(js_body.contains("__JOOY_PREVIEW_READY__"));
+
+        // Assert C: `/api/cart` forwards same-origin to API service, JSON is NOT mutated,
+        // and `Set-Cookie` strips `Secure` and normalizes `SameSite=Lax`!
+        let api_resp = http
+            .get(format!("{}/api/cart", proxy.base_url()))
+            .send()
+            .await
+            .unwrap();
+        let set_cookie = api_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(!set_cookie.to_ascii_lowercase().contains("secure"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        assert!(set_cookie.contains("HttpOnly"));
+        let json_body = api_resp.text().await.unwrap();
+        assert_eq!(
+            json_body,
+            r#"{"items":[{"sku":"TSHIRT-BLK-M","price_cents":2900}]}"#
+        );
+
+        // Assert D: HMR WebSocket upgrades & round-trips frames bidirectionally
+        let ws_url = format!("ws://{}/hmr", proxy.listen_addr);
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+        ws_stream
+            .send(TungsteniteMessage::Text("vite-ping".into()))
+            .await
+            .unwrap();
+        let reply = ws_stream.next().await.unwrap().unwrap();
+        assert_eq!(reply, TungsteniteMessage::Text("hmr-ack:vite-ping".into()));
+
+        proxy.stop();
+        fe_task.abort();
+        api_task.abort();
+    }
+}

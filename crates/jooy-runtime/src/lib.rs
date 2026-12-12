@@ -1,0 +1,416 @@
+//! Cross-platform runtime helpers for Jooy:
+//! - Unified `JOOY_HOME` (`~/.jooy`) and short-path IPC endpoint resolution (< 64 bytes on Unix).
+//! - Process-tree isolation & destruction (`setsid`/`killpg` + `PR_SET_PDEATHSIG` on Unix, Win32 Job Objects on Windows).
+//! - Resilient directory removal with exponential backoff (mitigating transient Windows Defender / AV file locks).
+//! - Cross-platform PTY wrapper (`portable-pty` for Unix PTY & Windows ConPTY).
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use tokio::process::{Child, Command};
+
+/// Resolves `JOOY_HOME` (defaults to `~/.jooy` across macOS, Linux, and Windows).
+pub fn jooy_home() -> Result<PathBuf> {
+    if let Ok(custom) = std::env::var("JOOY_HOME")
+        && !custom.trim().is_empty()
+    {
+        return Ok(PathBuf::from(custom));
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            return Ok(PathBuf::from(profile).join(".jooy"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return Ok(PathBuf::from(home).join(".jooy"));
+    }
+    bail!("unable to resolve JOOY_HOME (neither JOOY_HOME nor HOME/USERPROFILE is set)")
+}
+
+/// Resolves the short-path local IPC endpoint:
+/// - Explicit `JOOY_IPC_ENDPOINT` override if set (used by parallel tests).
+/// - Linux: `$XDG_RUNTIME_DIR/jooy/d.sock` (fallback `/tmp/jooy-<uid>/d.sock`).
+/// - macOS / other Unix: `$TMPDIR/jooy-<uid>/d.sock` (short path avoiding 104-byte `SUN_LEN` overflow).
+/// - Windows: `\\.\pipe\jooy-daemon-<username>`.
+pub fn default_ipc_endpoint() -> Result<String> {
+    if let Ok(custom) = std::env::var("JOOY_IPC_ENDPOINT")
+        && !custom.trim().is_empty()
+    {
+        return Ok(custom);
+    }
+
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` is a thread-safe POSIX syscall taking no arguments.
+        let uid = unsafe { libc::geteuid() };
+        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR")
+            && !xdg.trim().is_empty()
+        {
+            let candidate = PathBuf::from(xdg).join("jooy").join("d.sock");
+            if candidate.as_os_str().len() < 96 {
+                return Ok(candidate.to_string_lossy().into_owned());
+            }
+        }
+        let base = std::env::temp_dir();
+        let candidate = base.join(format!("jooy-{uid}")).join("d.sock");
+        if candidate.as_os_str().len() < 96 {
+            return Ok(candidate.to_string_lossy().into_owned());
+        }
+        Ok(format!("/tmp/jooy-{uid}/d.sock"))
+    }
+
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "default".to_owned());
+        let sanitized: String = user
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        Ok(format!(r"\\.\pipe\jooy-daemon-{sanitized}"))
+    }
+}
+
+/// Ensures a directory exists with owner-only (`0700`) permissions on Unix.
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("failed to create directory {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("failed to chmod 0700 {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Removes a directory tree with exponential backoff retries to tolerate transient
+/// Windows Defender / indexer file handle locks (`M0-T07` / `P1-2`).
+pub async fn remove_dir_all_resilient(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut delay = Duration::from_millis(25);
+    for attempt in 1..=7 {
+        match tokio::fs::remove_dir_all(path).await {
+            Ok(()) => return Ok(()),
+            Err(_err) if !path.exists() => return Ok(()),
+            Err(err) if attempt < 7 => {
+                tracing::debug!(
+                    attempt,
+                    path = %path.display(),
+                    error = %err,
+                    "transient error removing directory, retrying"
+                );
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_millis(500));
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to remove directory {} after retries",
+                        path.display()
+                    )
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Handle owning an isolated child process tree (`setsid` group on Unix, Win32 Job Object on Windows).
+/// Dropping or calling `terminate_tree()` guarantees zero orphan grandchildren (`M0-T07`).
+pub struct ManagedProcessTree {
+    child: Child,
+    #[cfg(unix)]
+    pgid: i32,
+    #[cfg(windows)]
+    job_handle: WinJobHandle,
+}
+
+#[cfg(windows)]
+struct WinJobHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+// SAFETY: Win32 Job Object HANDLE is kernel-synchronized and safe to move across threads.
+unsafe impl Send for WinJobHandle {}
+#[cfg(windows)]
+unsafe impl Sync for WinJobHandle {}
+
+#[cfg(windows)]
+impl Drop for WinJobHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: Valid HANDLE created by CreateJobObjectW; KILL_ON_JOB_CLOSE terminates remaining processes.
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+impl ManagedProcessTree {
+    /// Spawns a command inside its own process group (Unix) or `KILL_ON_JOB_CLOSE` Job Object (Windows).
+    pub fn spawn(mut cmd: Command) -> Result<Self> {
+        cmd.stdin(Stdio::null());
+
+        #[cfg(unix)]
+        {
+            // Put child in its own session / process group so `-pgid` kills the entire tree.
+            // SAFETY: Only async-signal-safe syscalls (`setsid`, `prctl`) are invoked in `pre_exec`.
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    }
+                    Ok(())
+                });
+            }
+        }
+
+        let child = cmd
+            .spawn()
+            .context("failed to spawn managed child process")?;
+
+        #[cfg(unix)]
+        {
+            let pid = child
+                .id()
+                .context("managed child exited before PID could be read")?
+                as i32;
+            Ok(Self { child, pgid: pid })
+        }
+
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                SetInformationJobObject,
+            };
+
+            // SAFETY: Creating an anonymous Win32 Job Object and configuring KILL_ON_JOB_CLOSE.
+            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if job.is_null() {
+                bail!(
+                    "CreateJobObjectW failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+            let job_handle = WinJobHandle(job);
+
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job_handle.0,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                bail!(
+                    "SetInformationJobObject failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+
+            if let Some(raw_proc) = child.raw_handle() {
+                let assigned = unsafe { AssignProcessToJobObject(job_handle.0, raw_proc as _) };
+                if assigned == 0 {
+                    // On older Windows nested job setups, log warning if process already exited.
+                    tracing::warn!(
+                        "AssignProcessToJobObject returned 0: {}",
+                        std::io::Error::last_os_error()
+                    );
+                }
+            } else {
+                let _ = raw_handle_marker(&child);
+            }
+
+            Ok(Self { child, job_handle })
+        }
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    /// Terminates the entire process tree and awaits root child exit.
+    pub async fn terminate_tree(&mut self, grace: Duration) -> Result<()> {
+        #[cfg(unix)]
+        {
+            // SAFETY: Sending SIGTERM to negative PGID targets the isolated process group.
+            unsafe {
+                let _ = libc::kill(-self.pgid, libc::SIGTERM);
+            }
+            if tokio::time::timeout(grace, self.child.wait())
+                .await
+                .is_err()
+            {
+                unsafe {
+                    let _ = libc::kill(-self.pgid, libc::SIGKILL);
+                }
+                let _ = self.child.wait().await;
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            let _ = grace;
+            // SAFETY: TerminateJobObject kills every process and grandchild assigned to the job immediately.
+            unsafe {
+                let _ = windows_sys::Win32::System::JobObjects::TerminateJobObject(
+                    self.job_handle.0,
+                    1,
+                );
+            }
+            let _ = self.child.wait().await;
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn raw_handle_marker(_child: &Child) -> usize {
+    0
+}
+
+#[cfg(unix)]
+impl Drop for ManagedProcessTree {
+    fn drop(&mut self) {
+        // Best-effort cleanup if dropped without explicit `terminate_tree`.
+        // SAFETY: `self.pgid` was created via `setsid()` for this child tree.
+        unsafe {
+            let _ = libc::kill(-self.pgid, libc::SIGKILL);
+        }
+    }
+}
+
+/// Runs a short-lived interactive command inside a real OS PTY (Unix PTY / Windows ConPTY)
+/// to verify terminal resize and output streaming (`M0-T07` / `TS-XPLAT-03`).
+pub fn run_pty_smoke_command(program: &str, args: &[&str]) -> Result<String> {
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .context("failed to open native PTY")?;
+
+    let mut cmd = CommandBuilder::new(program);
+    for arg in args {
+        cmd.arg(arg);
+    }
+
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .context("failed to spawn command in PTY")?;
+    drop(pair.slave);
+
+    pair.master
+        .resize(PtySize {
+            rows: 40,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .context("failed to resize PTY")?;
+
+    // Obtain writer briefly to ensure stdin pipe is valid, then drop so EOF can settle if needed.
+    let writer = pair.master.take_writer().context("take PTY writer")?;
+    drop(writer);
+
+    let mut reader = pair.master.try_clone_reader().context("clone PTY reader")?;
+    let mut output = String::new();
+    let _ = reader.read_to_string(&mut output);
+    let _ = child.wait();
+    // Flush unused Write trait import warning cleanly
+    let _ = std::io::sink().flush();
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_ipc_endpoint_stays_under_sun_len_budget() {
+        let ep = default_ipc_endpoint().expect("resolve default IPC endpoint");
+        #[cfg(unix)]
+        assert!(
+            ep.len() < 96,
+            "Unix socket path must stay well below 104-byte SUN_LEN limit, got: {ep}"
+        );
+        #[cfg(windows)]
+        assert!(ep.starts_with(r"\\.\pipe\jooy-daemon-"));
+    }
+
+    #[tokio::test]
+    async fn m0_t07_process_tree_kill_allows_immediate_dir_deletion() {
+        // Repeat spawn -> nested child holding cwd inside temp dir -> kill tree -> immediate delete.
+        for _ in 0..5 {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work_path = dir.path().join("nested-app");
+            std::fs::create_dir_all(&work_path).expect("create nested-app");
+            std::fs::write(work_path.join("marker.txt"), "active").expect("write marker");
+
+            #[cfg(unix)]
+            let cmd = {
+                let mut c = Command::new("sh");
+                c.arg("-c")
+                    .arg("sh -c 'sleep 30' & wait")
+                    .current_dir(&work_path);
+                c
+            };
+
+            #[cfg(windows)]
+            let cmd = {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+                    .current_dir(&work_path);
+                c
+            };
+
+            let mut tree = ManagedProcessTree::spawn(cmd).expect("spawn process tree");
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            tree.terminate_tree(Duration::from_millis(500))
+                .await
+                .expect("terminate process tree");
+
+            remove_dir_all_resilient(&work_path)
+                .await
+                .expect("directory must be immediately removable with zero locked handles");
+            assert!(!work_path.exists());
+        }
+    }
+
+    #[test]
+    fn m0_t07_portable_pty_spawn_and_resize() {
+        #[cfg(unix)]
+        let out = run_pty_smoke_command("sh", &["-c", "printf 'JOOY_PTY_OK\\n'"])
+            .expect("Unix PTY smoke command");
+        #[cfg(windows)]
+        let out = run_pty_smoke_command("cmd.exe", &["/C", "echo JOOY_PTY_OK"])
+            .expect("Windows ConPTY smoke command");
+
+        assert!(
+            out.contains("JOOY_PTY_OK"),
+            "expected PTY output to contain JOOY_PTY_OK, got: {out:?}"
+        );
+    }
+}

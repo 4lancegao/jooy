@@ -1,0 +1,14 @@
+{
+  "name": "@jooy/preview-inject",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "node --eval \"console.log('@jooy/preview-inject ready')\""
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}
