@@ -291,7 +291,20 @@ impl ManagedProcessTree {
                     1,
                 );
             }
-            let _ = self.child.wait().await;
+            // Fallback tree kill (`taskkill /F /T`) in case an outer CI runner Job Object restricted `AssignProcessToJobObject`.
+            if let Some(pid) = self.child.id() {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let mut tk = std::process::Command::new("taskkill.exe");
+                tk.args(["/F", "/T", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                let _ = tokio::task::spawn_blocking(move || tk.status()).await;
+            }
+            let _ = self.child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
         }
 
         Ok(())
@@ -311,6 +324,13 @@ impl Drop for ManagedProcessTree {
         unsafe {
             let _ = libc::kill(-self.pgid, libc::SIGKILL);
         }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ManagedProcessTree {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
     }
 }
 
