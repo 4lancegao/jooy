@@ -126,7 +126,8 @@ impl DaemonClient {
 
         spawn_detached_daemon_process(&exe_clone, &home_clone)?;
 
-        let deadline = Instant::now() + Duration::from_secs(6);
+        // Allow up to 25s for first-run cold start (covers Windows Defender / SmartScreen first-launch scan of unsigned binaries).
+        let deadline = Instant::now() + Duration::from_secs(25);
         let result = loop {
             match Self::connect_existing(opts).await {
                 Ok(client) => break Ok(client),

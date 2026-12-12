@@ -87,7 +87,7 @@ jobs:
         run: |
           set -o pipefail
           if ! cargo test -- --nocapture 2>&1 | tee cargo-test.log; then
-            SUMMARY=$(grep -E "FAILED|panicked at|assertion|Error:" cargo-test.log | tail -n 15 | tr '\n' ' ' | tr '\r' ' ')
+            SUMMARY=$(grep -A 3 -E "FAILED|panicked at|assertion|Error:" cargo-test.log | tail -n 25 | tr '\n' ' ' | tr '\r' ' ')
             echo "::error title=Rust Test Failure::$SUMMARY"
             exit 1
           fi
