@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use jooy_agent_host::JsonlFrameDecoder;
 use jooy_core::WorkspaceStore;
 use jooy_runtime::ensure_private_dir;
@@ -159,6 +159,7 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon> {
 
 #[cfg(unix)]
 async fn bind_unix_socket_safely(socket_path_str: &str) -> Result<tokio::net::UnixListener> {
+    use anyhow::bail;
     use std::os::unix::fs::PermissionsExt;
     let sock_path = Path::new(socket_path_str);
     if let Some(parent) = sock_path.parent() {
