@@ -377,6 +377,16 @@ pub fn run_pty_smoke_command(program: &str, args: &[&str]) -> Result<String> {
         })
         .context("failed to open native PTY")?;
 
+    // Resize BEFORE spawning the child so Windows ConPTY's resize redraw (`\x1b[2J`) never wipes child stdout!
+    pair.master
+        .resize(PtySize {
+            rows: 40,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .context("failed to resize PTY")?;
+
     let mut cmd = CommandBuilder::new(program);
     for arg in args {
         cmd.arg(arg);
@@ -388,33 +398,50 @@ pub fn run_pty_smoke_command(program: &str, args: &[&str]) -> Result<String> {
         .context("failed to spawn command in PTY")?;
     drop(pair.slave);
 
-    pair.master
-        .resize(PtySize {
-            rows: 40,
-            cols: 120,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .context("failed to resize PTY")?;
+    let mut writer = pair.master.take_writer().context("take PTY writer")?;
+    #[cfg(windows)]
+    {
+        // Answer Windows ConPTY's initial `\x1b[6n` cursor-position query so conhost flushes immediately.
+        let _ = writer.write_all(b"\x1b[1;1R");
+    }
+    let _ = writer.flush();
 
     let mut reader = pair.master.try_clone_reader().context("clone PTY reader")?;
+    let collected = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let collected_clone = std::sync::Arc::clone(&collected);
     let reader_thread = std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = reader.read_to_string(&mut out);
-        out
+        let mut buf = [0u8; 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    collected_clone.lock().unwrap().push_str(&chunk);
+                }
+            }
+        }
     });
 
-    // Obtain writer briefly to ensure stdin pipe is valid, then drop it.
-    let writer = pair.master.take_writer().context("take PTY writer")?;
-    drop(writer);
-
     let _ = child.wait();
-    // Allow Windows ConPTY conhost buffer to flush final bytes before ClosePseudoConsole (`drop(pair.master)`).
-    std::thread::sleep(Duration::from_millis(40));
-    drop(pair.master);
+    // Wait briefly for Windows ConPTY conhost pipeline to emit the child's output bytes before ClosePseudoConsole.
+    for _ in 0..40 {
+        if !collected.lock().unwrap().trim().is_empty()
+            && !collected.lock().unwrap().ends_with("\x1b[6n")
+        {
+            std::thread::sleep(Duration::from_millis(25));
+            if collected.lock().unwrap().contains("JOOY_PTY_OK") {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 
-    let output = reader_thread.join().unwrap_or_default();
+    drop(writer);
+    drop(pair.master);
+    let _ = reader_thread.join();
     let _ = std::io::sink().flush();
+
+    let output = collected.lock().unwrap().clone();
     Ok(output)
 }
 
