@@ -557,7 +557,7 @@ async fn dispatch_request(
     }
 
     let actor = role_actor(*authenticated_role);
-    let resp = handle_authenticated_command(shared, actor, req).await;
+    let resp = Box::pin(handle_authenticated_command(shared, actor, req)).await;
     let should_close = resp
         .result
         .as_ref()

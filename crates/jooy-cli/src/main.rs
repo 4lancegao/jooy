@@ -266,8 +266,20 @@ enum ApiAction {
     Schema,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    // Windows defaults the main thread stack to 1 MiB (vs 8 MiB on macOS/Linux), which unoptimized
+    // debug async futures + JSON schema builders exceed (`0xc00000fd` STATUS_STACK_OVERFLOW).
+    // Running on an explicit 8 MiB thread + 8 MiB Tokio workers guarantees parity on all 3 OSes.
+    std::thread::Builder::new()
+        .name("jooy-main".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run_with_runtime)
+        .expect("spawn jooy-main thread")
+        .join()
+        .expect("join jooy-main thread")
+}
+
+fn run_with_runtime() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -276,10 +288,16 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+        .expect("build tokio runtime");
+
     let cli = Cli::parse();
     let json_mode = cli.json;
 
-    match execute_cli(cli).await {
+    match rt.block_on(Box::pin(execute_cli(cli))) {
         Ok(code) => ExitCode::from(code),
         Err(err) => {
             let code = classify_exit_code(&err);
@@ -388,13 +406,13 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
             };
             let privileged_gui_token = std::env::var("JOOY_PRIVILEGED_GUI_TOKEN").ok();
 
-            let running = start_daemon(DaemonConfig {
+            let running = Box::pin(start_daemon(DaemonConfig {
                 jooy_home: home,
                 ipc_endpoint,
                 workspace_root,
                 idle_timeout,
                 privileged_gui_token,
-            })
+            }))
             .await?;
 
             tokio::select! {
