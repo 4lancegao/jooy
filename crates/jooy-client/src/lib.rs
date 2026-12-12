@@ -124,16 +124,25 @@ impl DaemonClient {
             }
         }
 
-        spawn_detached_daemon_process(&exe_clone, &home_clone)?;
+        let mut spawned_child = spawn_detached_daemon_process(&exe_clone, &home_clone)?;
+        let log_path = opts.jooy_home.join("daemon.log");
 
-        // Allow up to 25s for first-run cold start (covers Windows Defender / SmartScreen first-launch scan of unsigned binaries).
-        let deadline = Instant::now() + Duration::from_secs(25);
+        let deadline = Instant::now() + Duration::from_secs(12);
         let result = loop {
             match Self::connect_existing(opts).await {
                 Ok(client) => break Ok(client),
                 Err(last_err) => {
+                    if let Ok(Some(exit_status)) = spawned_child.try_wait() {
+                        let daemon_log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                        break Err(last_err.context(format!(
+                            "spawned jooy daemon exited prematurely ({exit_status}): {daemon_log}"
+                        )));
+                    }
                     if Instant::now() >= deadline {
-                        break Err(last_err.context("timed out waiting for spawned jooy daemon"));
+                        let daemon_log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                        break Err(last_err.context(format!(
+                            "timed out waiting for spawned jooy daemon (log: {daemon_log})"
+                        )));
                     }
                     tokio::time::sleep(Duration::from_millis(35)).await;
                 }
@@ -262,8 +271,15 @@ async fn open_platform_stream(endpoint: &str) -> Result<Box<dyn AsyncIpcStream>>
     }
 }
 
-fn spawn_detached_daemon_process(exe: &Path, jooy_home: &Path) -> Result<()> {
+fn spawn_detached_daemon_process(exe: &Path, jooy_home: &Path) -> Result<std::process::Child> {
     jooy_runtime::disable_std_handle_inheritance();
+
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(jooy_home.join("daemon.log"))
+        .ok();
+    let stderr_cfg = log_file.map_or_else(Stdio::null, Stdio::from);
 
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("daemon")
@@ -271,20 +287,22 @@ fn spawn_detached_daemon_process(exe: &Path, jooy_home: &Path) -> Result<()> {
         .env("JOOY_HOME", jooy_home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr_cfg);
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // Note: Win32 forbids combining `CREATE_NO_WINDOW` with `DETACHED_PROCESS` (`ERROR_INVALID_PARAMETER` / `0xC0000142` in csrss).
+        // `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` is the legal headless background combination.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
-    let _child = cmd
+    let child = cmd
         .spawn()
         .with_context(|| format!("failed to spawn detached daemon {}", exe.display()))?;
-    Ok(())
+    Ok(child)
 }
 
 #[cfg(test)]
