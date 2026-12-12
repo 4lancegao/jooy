@@ -22,6 +22,25 @@ trait AsyncIpcStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncIpcStream for T {}
 
 #[derive(Debug, Clone)]
+pub struct RemoteRpcError {
+    pub code: i32,
+    pub error_key: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for RemoteRpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "[{}] {} (code {})",
+            self.error_key, self.message, self.code
+        )
+    }
+}
+
+impl std::error::Error for RemoteRpcError {}
+
+#[derive(Debug, Clone)]
 pub struct ClientConnectOptions {
     pub jooy_home: PathBuf,
     pub role: ClientRole,
@@ -175,7 +194,11 @@ impl DaemonClient {
                     continue;
                 }
                 if let Some(err) = resp.error {
-                    bail!("[{}] {} (code {})", err.error_key, err.message, err.code);
+                    return Err(anyhow::Error::new(RemoteRpcError {
+                        code: err.code,
+                        error_key: err.error_key,
+                        message: err.message,
+                    }));
                 }
                 let val = resp.result.unwrap_or(serde_json::Value::Null);
                 return serde_json::from_value(val)
@@ -218,7 +241,7 @@ async fn open_platform_stream(endpoint: &str) -> Result<Box<dyn AsyncIpcStream>>
         loop {
             match ClientOptions::new().open(endpoint) {
                 Ok(client) => return Ok(Box::new(client)),
-                Err(err) if err.raw_os_error() == Some(231) && attempts < 100 => {
+                Err(err) if matches!(err.raw_os_error(), Some(231 | 2)) && attempts < 100 => {
                     attempts += 1;
                     tokio::time::sleep(Duration::from_millis(15)).await;
                 }

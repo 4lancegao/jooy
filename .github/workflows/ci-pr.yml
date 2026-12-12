@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   check-and-test:
-    name: M0 Matrix (${{ matrix.os }})
+    name: CI Matrix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -75,5 +75,12 @@ jobs:
       - name: Run strict Clippy across workspace (including Tauri shell)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run Rust unit, property, IPC, process-tree, proxy & screenshot tests
-        run: cargo test
+      - name: Run Rust unit, property, IPC, process-tree, proxy, screenshot & CLI E2E tests
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! cargo test -- --nocapture 2>&1 | tee cargo-test.log; then
+            SUMMARY=$(grep -E "FAILED|panicked at|assertion|Error:" cargo-test.log | tail -n 15 | tr '\n' ' ' | tr '\r' ' ')
+            echo "::error title=Rust Test Failure::$SUMMARY"
+            exit 1
+          fi

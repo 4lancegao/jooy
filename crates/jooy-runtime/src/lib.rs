@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+pub mod bootstrap;
+pub mod pnpm;
+pub mod secrets;
+
 use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::process::{Child, Command};
@@ -244,6 +248,18 @@ impl ManagedProcessTree {
 
     pub fn id(&self) -> Option<u32> {
         self.child.id()
+    }
+
+    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    pub fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
+        self.child.stderr.take()
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
     }
 
     /// Terminates the entire process tree and awaits root child exit.

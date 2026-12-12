@@ -53,27 +53,40 @@ jooy-client = { path = "crates/jooy-client" }
 jooy-mcp = { path = "crates/jooy-mcp" }
 
 anyhow = "1"
+argon2 = "0.5"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 bytes = "1"
+chacha20poly1305 = "0.10"
 clap = { version = "4.5", features = ["derive", "env"] }
+flate2 = "1"
 futures-util = "0.3"
+git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
+hex = "0.4"
+hmac = "0.12"
 http = "1"
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 portable-pty = "0.9"
 proptest = "1"
 rand = "0.9"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
 rmcp = { version = "3.13", features = ["server"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 specta-serde = "=0.0.16"
 specta-typescript = { version = "=0.0.16", features = ["serde"] }
+tar = "0.4"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.28"
+toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2"

@@ -37,12 +37,15 @@ pub fn discover_headless_browser() -> Option<PathBuf> {
 
     #[cfg(windows)]
     {
+        for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_key) {
+                candidates.push(PathBuf::from(base).join(r"Google\Chrome\Application\chrome.exe"));
+            }
+        }
+        // Microsoft Edge is pre-installed on bare Windows 10/11 (`07-cross-platform-ootb.md`).
         for env_key in ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"] {
             if let Ok(base) = std::env::var(env_key) {
-                let root = PathBuf::from(base);
-                // Microsoft Edge is pre-installed on Windows 10/11 (`07-cross-platform-ootb.md`).
-                candidates.push(root.join(r"Microsoft\Edge\Application\msedge.exe"));
-                candidates.push(root.join(r"Google\Chrome\Application\chrome.exe"));
+                candidates.push(PathBuf::from(base).join(r"Microsoft\Edge\Application\msedge.exe"));
             }
         }
     }
@@ -101,9 +104,9 @@ pub async fn capture_loopback_screenshot_png(
         .arg(format!("--window-size={},{}", viewport.0, viewport.1))
         .arg(format!("--screenshot={}", output_png.display()));
 
-    // Ubuntu 24.04+ restricts unprivileged user namespaces under AppArmor (`P0-6`).
+    // Ubuntu 24.04+ AppArmor userns (`P0-6`) and Windows Server Session 0 headless runners require `--no-sandbox`.
     // Safe ONLY because `is_strict_loopback` verified `127.0.0.1` / `localhost` above.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         cmd.arg("--no-sandbox").arg("--disable-dev-shm-usage");
     }
@@ -190,11 +193,7 @@ mod tests {
 
         let proxy = start_preview_proxy(
             "127.0.0.1:0".parse().unwrap(),
-            PreviewProxyConfig {
-                primary_upstream: format!("http://{addr}"),
-                routes: Vec::new(),
-                inject_script_source: "window.__JOOY_SHOT__ = 1;".to_owned(),
-            },
+            PreviewProxyConfig::new(format!("http://{addr}")),
         )
         .await
         .unwrap();

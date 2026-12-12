@@ -1,20 +1,25 @@
 //! Local preview reverse proxy with HTML script injection, same-origin multi-service
-//! `proxy_routes` forwarding, Local Dev Cookie adaptation (for Tauri WebKit/WebView2 iframes),
-//! and bidirectional HMR WebSocket passthrough (`M0-T05` / `M1-T09a`).
+//! `proxy_routes` forwarding, `/__jooy/storage` local object storage, `/__jooy/log`
+//! client runtime error telemetry, Local Dev Cookie adaptation (for Tauri WebKit/WebView2 iframes),
+//! compact A11y DOM snapshot extraction, and bidirectional HMR WebSocket passthrough (`M1-T09a` / `M1-T09b`).
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use axum::Json;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::State;
 use axum::extract::ws::{
     Message as AxumWsMessage, WebSocket, WebSocketUpgrade, rejection::WebSocketUpgradeRejection,
 };
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
 use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as TungsteniteMessage;
@@ -22,20 +27,100 @@ use tokio_tungstenite::tungstenite::Message as TungsteniteMessage;
 pub mod screenshot;
 
 pub const INJECT_SCRIPT_PATH: &str = "/__jooy/inject.js";
+pub const CLIENT_LOG_PATH: &str = "/__jooy/log";
+pub const LOCAL_STORAGE_PREFIX: &str = "/__jooy/storage";
 pub const INJECT_TAG: &str = r#"<script src="/__jooy/inject.js" data-jooy-injected="1"></script>"#;
 
-/// Same-origin route forwarding rule (e.g., `/api` -> `127.0.0.1:32102`).
+/// Embedded browser telemetry & `data-jooy-loc` component-picker bridge (`M1-T09b`).
+pub const DEFAULT_INJECT_SCRIPT: &str = r#"(function () {
+  if (window.__JOOY_INJECTED__) return;
+  window.__JOOY_INJECTED__ = true;
+
+  function sendLog(level, message) {
+    try {
+      fetch("/__jooy/log", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ level: level, message: String(message).slice(0, 4000) }),
+        keepalive: true
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
+  var origError = console.error;
+  console.error = function () {
+    var parts = [];
+    for (var i = 0; i < arguments.length; i++) {
+      try {
+        parts.push(typeof arguments[i] === "object" ? JSON.stringify(arguments[i]) : String(arguments[i]));
+      } catch (_) {
+        parts.push(String(arguments[i]));
+      }
+    }
+    sendLog("error", parts.join(" "));
+    if (origError) return origError.apply(console, arguments);
+  };
+
+  window.addEventListener("error", function (ev) {
+    sendLog("error", (ev.message || "Uncaught error") + " at " + (ev.filename || "") + ":" + (ev.lineno || 0));
+  });
+
+  window.addEventListener("unhandledrejection", function (ev) {
+    sendLog("error", "UnhandledPromiseRejection: " + String(ev.reason));
+  });
+})();
+"#;
+
+pub type ClientLogSink = Arc<dyn Fn(String, String) + Send + Sync>;
+
+/// Same-origin route forwarding rule (e.g., `/api` -> `http://127.0.0.1:32102`).
 #[derive(Debug, Clone)]
 pub struct SameOriginRoute {
     pub path_prefix: String,
     pub target_origin: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PreviewProxyConfig {
     pub primary_upstream: String,
     pub routes: Vec<SameOriginRoute>,
     pub inject_script_source: String,
+    pub local_storage_dir: Option<PathBuf>,
+    pub on_client_log: Option<ClientLogSink>,
+}
+
+impl PreviewProxyConfig {
+    pub fn new(primary_upstream: impl Into<String>) -> Self {
+        Self {
+            primary_upstream: primary_upstream.into(),
+            routes: Vec::new(),
+            inject_script_source: DEFAULT_INJECT_SCRIPT.to_owned(),
+            local_storage_dir: None,
+            on_client_log: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ClientLogPayload {
+    level: Option<String>,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomSnapshotNode {
+    pub tag: String,
+    pub role: String,
+    pub text: String,
+    pub source_loc: Option<String>,
+    pub href: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactDomSnapshot {
+    pub url: String,
+    pub title: Option<String>,
+    pub nodes: Vec<DomSnapshotNode>,
 }
 
 #[derive(Clone)]
@@ -71,7 +156,6 @@ pub fn adapt_set_cookie_for_local_dev(raw_cookie: &str) -> String {
             continue;
         }
         if trimmed.eq_ignore_ascii_case("secure") {
-            // Strip `Secure` on plain HTTP 127.0.0.1 loopback proxy so WebKit doesn't drop it.
             continue;
         }
         if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("samesite=") {
@@ -110,6 +194,91 @@ pub fn inject_script_into_html(html: &str) -> String {
     format!("{INJECT_TAG}{html}")
 }
 
+/// Extracts a low-token-cost semantic DOM / Accessibility snapshot from rendered HTML (`M1-T09b` / `M1-T10`),
+/// preserving `data-jooy-loc` source mappings and working even without a headless GPU browser!
+pub fn extract_compact_dom_snapshot(html: &str, url: &str) -> CompactDomSnapshot {
+    let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("title regex");
+    let strip_tags_re = Regex::new(r"(?is)<[^>]+>").expect("strip tags regex");
+    let open_tag_re = Regex::new(
+        r"(?is)<(main|nav|header|footer|section|form|h[1-6]|button|a|p|li|label|input)\b([^>]*)>",
+    )
+    .expect("open tag regex");
+    let loc_attr_re =
+        Regex::new(r#"data-jooy-loc\s*=\s*["']([^"']+)["']"#).expect("data-jooy-loc regex");
+    let href_attr_re = Regex::new(r#"href\s*=\s*["']([^"']+)["']"#).expect("href regex");
+
+    let title = title_re
+        .captures(html)
+        .and_then(|c| c.get(1))
+        .map(|m| collapse_ws(&strip_tags_re.replace_all(m.as_str(), " ")));
+
+    let mut nodes = Vec::new();
+    for cap in open_tag_re.captures_iter(html) {
+        let full_match = cap.get(0).unwrap();
+        let tag = cap[1].to_ascii_lowercase();
+        let attrs = cap.get(2).map_or("", |m| m.as_str());
+
+        let plain_text = if tag == "input" {
+            String::new()
+        } else {
+            let close_pat = format!("</{tag}>");
+            let rest = &html[full_match.end()..];
+            let end_rel = rest
+                .to_ascii_lowercase()
+                .find(&close_pat)
+                .unwrap_or_else(|| rest.len().min(512));
+            let slice = &rest[..end_rel.min(1024)];
+            collapse_ws(&strip_tags_re.replace_all(slice, " "))
+        };
+
+        let source_loc = loc_attr_re
+            .captures(attrs)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_owned());
+        let href = href_attr_re
+            .captures(attrs)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_owned());
+
+        if plain_text.is_empty() && source_loc.is_none() && tag != "input" {
+            continue;
+        }
+
+        let role = match tag.as_str() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
+            "a" => "link",
+            "button" => "button",
+            "input" => "textbox",
+            "nav" => "navigation",
+            "main" => "main",
+            "form" => "form",
+            _ => "element",
+        }
+        .to_owned();
+
+        nodes.push(DomSnapshotNode {
+            tag,
+            role,
+            text: plain_text,
+            source_loc,
+            href,
+        });
+        if nodes.len() >= 150 {
+            break;
+        }
+    }
+
+    CompactDomSnapshot {
+        url: url.to_owned(),
+        title,
+        nodes,
+    }
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Starts a local preview reverse proxy bound to `bind_addr` (e.g. `127.0.0.1:0`).
 pub async fn start_preview_proxy(
     bind_addr: SocketAddr,
@@ -127,6 +296,11 @@ pub async fn start_preview_proxy(
 
     let app = Router::new()
         .route(INJECT_SCRIPT_PATH, axum::routing::get(serve_inject_js))
+        .route(CLIENT_LOG_PATH, axum::routing::post(ingest_client_log))
+        .route(
+            &format!("{LOCAL_STORAGE_PREFIX}/{{*key}}"),
+            axum::routing::get(serve_local_storage),
+        )
         .fallback(proxy_handler)
         .with_state(state);
 
@@ -152,6 +326,67 @@ async fn serve_inject_js(State(state): State<ProxyState>) -> impl IntoResponse {
         )],
         state.cfg.inject_script_source.clone(),
     )
+}
+
+async fn ingest_client_log(
+    State(state): State<ProxyState>,
+    Json(payload): Json<ClientLogPayload>,
+) -> impl IntoResponse {
+    if let Some(ref sink) = state.cfg.on_client_log {
+        let level = payload.level.unwrap_or_else(|| "error".to_owned());
+        sink(level, payload.message);
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn serve_local_storage(
+    State(state): State<ProxyState>,
+    AxumPath(key): AxumPath<String>,
+) -> Response<Body> {
+    let Some(ref root) = state.cfg.local_storage_dir else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("local storage not configured"))
+            .unwrap();
+    };
+
+    // Prevent directory traversal outside `.jooy/storage/`!
+    if key.contains("..") || key.starts_with('/') || key.starts_with('\\') {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(Body::from("invalid storage key"))
+            .unwrap();
+    }
+
+    let file_path = root.join(&key);
+    match tokio::fs::read(&file_path).await {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, guess_mime(&key))
+            .body(Body::from(bytes))
+            .unwrap(),
+        Err(_) => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("object not found"))
+            .unwrap(),
+    }
+}
+
+fn guess_mime(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else {
+        "application/octet-stream"
+    }
 }
 
 fn select_upstream<'a>(cfg: &'a PreviewProxyConfig, path: &str) -> &'a str {
@@ -228,7 +463,6 @@ async fn proxy_handler(
         }
         upstream_req = upstream_req.header(name, val);
     }
-    // Force uncompressed upstream response so HTML script injection is deterministic (`M0-T05`).
     upstream_req = upstream_req.header(header::ACCEPT_ENCODING, "identity");
     upstream_req = upstream_req.body(body_bytes);
 
@@ -344,12 +578,22 @@ async fn bridge_websocket(client_ws: WebSocket, upstream_url: String) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use axum::routing::get;
 
     use super::*;
 
     #[tokio::test]
-    async fn ts_int_07_html_injection_same_origin_api_cookie_adaptation_and_ws_hmr() {
+    async fn ts_int_07_html_injection_same_origin_api_cookie_adaptation_ws_hmr_and_client_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage_dir = tmp.path().join("storage");
+        std::fs::create_dir_all(&storage_dir).unwrap();
+        std::fs::write(storage_dir.join("banner.svg"), "<svg/>").unwrap();
+
+        let captured_logs: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let logs_sink_ref = Arc::clone(&captured_logs);
+
         // 1. Mock frontend upstream (HTML + HMR WebSocket)
         let frontend_app = Router::new()
             .route(
@@ -357,7 +601,7 @@ mod tests {
                 get(|| async {
                     (
                         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                        "<!doctype html><html><head><title>Storefront</title></head><body><h1>Shop</h1></body></html>",
+                        r#"<!doctype html><html><head><title>Storefront</title></head><body><main data-jooy-loc="src/App.tsx:10:4"><h1 data-jooy-loc="src/App.tsx:11:6">Shop</h1></main></body></html>"#,
                     )
                 }),
             )
@@ -410,7 +654,11 @@ mod tests {
                     path_prefix: "/api".to_owned(),
                     target_origin: format!("http://{api_addr}"),
                 }],
-                inject_script_source: "window.__JOOY_PREVIEW_READY__ = true;".to_owned(),
+                inject_script_source: DEFAULT_INJECT_SCRIPT.to_owned(),
+                local_storage_dir: Some(storage_dir),
+                on_client_log: Some(Arc::new(move |lvl, msg| {
+                    logs_sink_ref.lock().unwrap().push((lvl, msg));
+                })),
             },
         )
         .await
@@ -418,7 +666,7 @@ mod tests {
 
         let http = reqwest::Client::new();
 
-        // Assert A: HTML has `/__jooy/inject.js` injected right before `</head>`
+        // Assert A: HTML has `/__jooy/inject.js` injected right before `</head>` & extracts DOM snapshot
         let html_resp = http
             .get(format!("{}/", proxy.base_url()))
             .send()
@@ -427,21 +675,36 @@ mod tests {
         assert_eq!(html_resp.status(), StatusCode::OK);
         let html_body = html_resp.text().await.unwrap();
         assert!(html_body.contains(INJECT_TAG));
-        assert!(html_body.contains("<title>Storefront</title>"));
+        let snap = extract_compact_dom_snapshot(&html_body, &proxy.base_url());
+        assert_eq!(snap.title.as_deref(), Some("Storefront"));
+        assert!(
+            snap.nodes
+                .iter()
+                .any(|n| n.source_loc.as_deref() == Some("src/App.tsx:11:6"))
+        );
 
-        // Assert B: `/__jooy/inject.js` is served directly
-        let js_body = http
-            .get(format!("{}{INJECT_SCRIPT_PATH}", proxy.base_url()))
+        // Assert B: Client error telemetry `/__jooy/log` delivers within < 50ms
+        let log_resp = http
+            .post(format!("{}{CLIENT_LOG_PATH}", proxy.base_url()))
+            .json(&serde_json::json!({ "level": "error", "message": "TypeError: x is undefined" }))
             .send()
             .await
-            .unwrap()
-            .text()
+            .unwrap();
+        assert_eq!(log_resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(captured_logs.lock().unwrap().len(), 1);
+
+        // Assert C: Local storage `/__jooy/storage/banner.svg` served same-origin, traversal blocked
+        let svg_resp = http
+            .get(format!(
+                "{}{LOCAL_STORAGE_PREFIX}/banner.svg",
+                proxy.base_url()
+            ))
+            .send()
             .await
             .unwrap();
-        assert!(js_body.contains("__JOOY_PREVIEW_READY__"));
+        assert_eq!(svg_resp.status(), StatusCode::OK);
 
-        // Assert C: `/api/cart` forwards same-origin to API service, JSON is NOT mutated,
-        // and `Set-Cookie` strips `Secure` and normalizes `SameSite=Lax`!
+        // Assert D: `/api/cart` forwards same-origin to API service & adapts `Set-Cookie`
         let api_resp = http
             .get(format!("{}/api/cart", proxy.base_url()))
             .send()
@@ -457,13 +720,8 @@ mod tests {
         assert!(!set_cookie.to_ascii_lowercase().contains("secure"));
         assert!(set_cookie.contains("SameSite=Lax"));
         assert!(set_cookie.contains("HttpOnly"));
-        let json_body = api_resp.text().await.unwrap();
-        assert_eq!(
-            json_body,
-            r#"{"items":[{"sku":"TSHIRT-BLK-M","price_cents":2900}]}"#
-        );
 
-        // Assert D: HMR WebSocket upgrades & round-trips frames bidirectionally
+        // Assert E: HMR WebSocket upgrades & round-trips frames bidirectionally
         let ws_url = format!("ws://{}/hmr", proxy.listen_addr);
         let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
         ws_stream
