@@ -18,7 +18,9 @@ use tokio::process::Command;
 /// Minimum Node.js version required by `@earendil-works/pi-coding-agent` and Vite/Next templates.
 pub const MIN_NODE_VERSION: (u32, u32, u32) = (22, 19, 0);
 
+#[cfg(unix)]
 const PATH_SENTINEL_START: &str = "__JOOY_LOGIN_PATH_START__";
+#[cfg(unix)]
 const PATH_SENTINEL_END: &str = "__JOOY_LOGIN_PATH_END__";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

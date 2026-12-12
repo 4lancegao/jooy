@@ -73,7 +73,14 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run strict Clippy across workspace (including Tauri shell)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee clippy.log; then
+            SUMMARY=$(grep -E "^error|-->" clippy.log | head -n 20 | tr '\n' ' ' | tr '\r' ' ')
+            echo "::error title=Clippy Failure::$SUMMARY"
+            exit 1
+          fi
 
       - name: Run Rust unit, property, IPC, process-tree, proxy, screenshot & CLI E2E tests
         shell: bash
