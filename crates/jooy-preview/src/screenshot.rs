@@ -100,6 +100,14 @@ pub async fn capture_loopback_screenshot_png(
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
         .arg("--disable-extensions")
+        .arg("--password-store=basic")
+        .arg("--use-mock-keychain")
+        .arg("--disable-background-networking")
+        .arg("--disable-sync")
+        .arg("--disable-default-apps")
+        .arg("--disable-component-update")
+        .arg("--metrics-recording-only")
+        .arg("--virtual-time-budget=1500")
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg(format!("--window-size={},{}", viewport.0, viewport.1))
         .arg(format!("--screenshot={}", output_png.display()));
@@ -109,6 +117,13 @@ pub async fn capture_loopback_screenshot_png(
     #[cfg(any(target_os = "linux", windows))]
     {
         cmd.arg("--no-sandbox").arg("--disable-dev-shm-usage");
+    }
+
+    // Prevent headless Linux Chrome from hanging 25s attempting D-Bus `org.freedesktop.secrets` activation.
+    #[cfg(target_os = "linux")]
+    {
+        cmd.arg("--no-zygote")
+            .env("DBUS_SESSION_BUS_ADDRESS", "/dev/null");
     }
 
     let stderr_log_path = work_dir.join("browser-stderr.log");
@@ -122,9 +137,9 @@ pub async fn capture_loopback_screenshot_png(
         .stderr(Stdio::from(stderr_file));
 
     let started = Instant::now();
-    let status = tokio::time::timeout(Duration::from_secs(15), cmd.status())
+    let status = tokio::time::timeout(Duration::from_secs(25), cmd.status())
         .await
-        .context("headless browser screenshot timed out after 15s")?
+        .context("headless browser screenshot timed out after 25s")?
         .with_context(|| format!("failed to launch browser {}", browser_bin.display()))?;
 
     if !output_png.is_file() {

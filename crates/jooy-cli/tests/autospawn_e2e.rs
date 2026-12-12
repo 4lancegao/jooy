@@ -38,7 +38,8 @@ fn ts_int_02_concurrent_cli_subprocesses_autospawn_single_daemon_and_stop() {
                 .expect("run jooy ping");
             assert!(
                 output.status.success(),
-                "jooy ping failed: stderr={}",
+                "jooy ping failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
             let parsed: PingResult =

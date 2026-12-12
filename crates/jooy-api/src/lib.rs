@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -29,7 +29,7 @@ use jooy_types::{
 use rand::Rng;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 
 pub const DISCOVERY_FILENAME: &str = "daemon.json";
 
@@ -49,8 +49,15 @@ struct DaemonShared {
     client_token: String,
     engine: CoreEngine,
     active_connections: AtomicUsize,
-    activity_notify: Notify,
+    last_activity_ms: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
+}
+
+impl DaemonShared {
+    fn touch_activity(&self) {
+        self.last_activity_ms
+            .store(now_unix_ms() as u64, Ordering::Relaxed);
+    }
 }
 
 pub struct RunningDaemon {
@@ -124,7 +131,7 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon> {
         cfg: cfg.clone(),
         client_token,
         active_connections: AtomicUsize::new(0),
-        activity_notify: Notify::new(),
+        last_activity_ms: AtomicU64::new(now_unix_ms() as u64),
         shutdown_tx: shutdown_tx.clone(),
     });
 
@@ -133,6 +140,8 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon> {
 
     #[cfg(windows)]
     let first_pipe = create_windows_named_pipe(&cfg.ipc_endpoint, true)?;
+    #[cfg(windows)]
+    let standby_pipe = create_windows_named_pipe(&cfg.ipc_endpoint, false)?;
 
     let discovery_path = write_discovery_atomic(&cfg.jooy_home, &discovery)?;
     let endpoint_cleanup = cfg.ipc_endpoint.clone();
@@ -140,17 +149,43 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon> {
     let shared_for_loop = Arc::clone(&shared);
 
     let join_handle = tokio::spawn(async move {
+        let idle_watchdog = idle_timeout.map(|timeout_dur| {
+            let wd_shared = Arc::clone(&shared_for_loop);
+            let tick = (timeout_dur / 2).clamp(Duration::from_millis(100), Duration::from_secs(5));
+            let timeout_ms = timeout_dur.as_millis() as u64;
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(tick).await;
+                    if wd_shared.active_connections.load(Ordering::SeqCst) == 0 {
+                        let last = wd_shared.last_activity_ms.load(Ordering::Relaxed);
+                        let now = now_unix_ms() as u64;
+                        if now.saturating_sub(last) >= timeout_ms {
+                            tracing::info!(
+                                "daemon idle timeout reached with 0 active connections; exiting"
+                            );
+                            let _ = wd_shared.shutdown_tx.send(true);
+                            break;
+                        }
+                    }
+                }
+            })
+        });
+
         let res = run_accept_loop(
             Arc::clone(&shared_for_loop),
             #[cfg(unix)]
             listener,
             #[cfg(windows)]
             first_pipe,
+            #[cfg(windows)]
+            standby_pipe,
             shutdown_rx,
-            idle_timeout,
         )
         .await;
 
+        if let Some(wd) = idle_watchdog {
+            wd.abort();
+        }
         shared_for_loop.engine.runner().stop_all().await;
         let _ = std::fs::remove_file(&discovery_path);
         #[cfg(unix)]
@@ -221,17 +256,10 @@ async fn run_accept_loop(
     shared: Arc<DaemonShared>,
     #[cfg(unix)] listener: tokio::net::UnixListener,
     #[cfg(windows)] mut current_pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    #[cfg(windows)] mut standby_pipe: tokio::net::windows::named_pipe::NamedPipeServer,
     mut shutdown_rx: watch::Receiver<bool>,
-    idle_timeout: Option<Duration>,
 ) -> Result<()> {
     loop {
-        let idle_sleep = async {
-            match idle_timeout {
-                Some(d) => tokio::time::sleep(d).await,
-                None => std::future::pending::<()>().await,
-            }
-        };
-
         #[cfg(unix)]
         tokio::select! {
             _ = shutdown_rx.changed() => {
@@ -239,25 +267,17 @@ async fn run_accept_loop(
                     break;
                 }
             }
-            _ = shared.activity_notify.notified() => {
-                continue;
-            }
-            () = idle_sleep => {
-                if shared.active_connections.load(Ordering::SeqCst) == 0 {
-                    tracing::info!("daemon idle timeout reached with 0 active connections; exiting");
-                    break;
-                }
-            }
             accept_res = listener.accept() => {
                 let (stream, _) = accept_res.context("UnixListener accept failed")?;
                 let peer_shared = Arc::clone(&shared);
                 peer_shared.active_connections.fetch_add(1, Ordering::SeqCst);
+                peer_shared.touch_activity();
                 tokio::spawn(async move {
                     if let Err(err) = serve_connection(peer_shared.clone(), stream).await {
                         tracing::debug!(error = %err, "IPC connection closed with error");
                     }
+                    peer_shared.touch_activity();
                     peer_shared.active_connections.fetch_sub(1, Ordering::SeqCst);
-                    peer_shared.activity_notify.notify_one();
                 });
             }
         }
@@ -269,27 +289,25 @@ async fn run_accept_loop(
                     break;
                 }
             }
-            _ = shared.activity_notify.notified() => {
-                continue;
-            }
-            () = idle_sleep => {
-                if shared.active_connections.load(Ordering::SeqCst) == 0 {
-                    tracing::info!("daemon idle timeout reached with 0 active connections; exiting");
-                    break;
-                }
-            }
             connect_res = current_pipe.connect() => {
-                connect_res.context("NamedPipeServer connect failed")?;
-                let connected_stream = current_pipe;
-                current_pipe = create_windows_named_pipe(&shared.cfg.ipc_endpoint, false)?;
+                let next_standby = create_windows_named_pipe(&shared.cfg.ipc_endpoint, false)?;
+                let connected_stream = std::mem::replace(&mut current_pipe, standby_pipe);
+                standby_pipe = next_standby;
+
+                if let Err(err) = connect_res {
+                    tracing::debug!(error = %err, "transient NamedPipeServer connect error; rotated instance");
+                    continue;
+                }
+
                 let peer_shared = Arc::clone(&shared);
                 peer_shared.active_connections.fetch_add(1, Ordering::SeqCst);
+                peer_shared.touch_activity();
                 tokio::spawn(async move {
                     if let Err(err) = serve_connection(peer_shared.clone(), connected_stream).await {
                         tracing::debug!(error = %err, "Named pipe connection closed with error");
                     }
+                    peer_shared.touch_activity();
                     peer_shared.active_connections.fetch_sub(1, Ordering::SeqCst);
-                    peer_shared.activity_notify.notify_one();
                 });
             }
         }
@@ -310,7 +328,7 @@ where
         if n == 0 {
             break;
         }
-        shared.activity_notify.notify_one();
+        shared.touch_activity();
         let requests: Vec<RpcRequest> = match decoder.push_bytes(&buf[..n]) {
             Ok(reqs) => reqs,
             Err(err) => {

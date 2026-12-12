@@ -111,10 +111,17 @@ impl DaemonClient {
         .await
         .context("join spawn lock task")??;
 
-        // Re-check inside lock: another concurrent client may have just started the daemon!
-        if let Ok(client) = Self::connect_existing(opts).await {
-            let _ = lock_guard.unlock();
-            return Ok(client);
+        // Re-check inside lock (up to 4 brief attempts in case the live daemon is rotating pipe instances).
+        for attempt in 0..4 {
+            if let Ok(client) = Self::connect_existing(opts).await {
+                let _ = lock_guard.unlock();
+                return Ok(client);
+            }
+            if attempt < 3 && opts.jooy_home.join(DISCOVERY_FILENAME).is_file() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            } else {
+                break;
+            }
         }
 
         spawn_detached_daemon_process(&exe_clone, &home_clone)?;
