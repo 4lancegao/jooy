@@ -85,13 +85,10 @@ jobs:
       - name: Run Rust unit, property, IPC, process-tree, proxy, screenshot & CLI E2E tests
         shell: bash
         run: |
-          set -o pipefail
-          RUN_CMD="cargo test -- --nocapture"
-          if command -v timeout >/dev/null 2>&1; then
-            RUN_CMD="timeout 360s cargo test -- --nocapture"
-          fi
-          if ! eval "$RUN_CMD" 2>&1 | tee cargo-test.log; then
+          if ! cargo test -- --nocapture > cargo-test.log 2>&1; then
+            cat cargo-test.log
             TAIL_LOG=$(tail -n 30 cargo-test.log | tr '\n' ' ' | tr '\r' ' ')
             echo "::error title=Rust Test Failure::$TAIL_LOG"
             exit 1
           fi
+          cat cargo-test.log

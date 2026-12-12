@@ -106,6 +106,8 @@ pub async fn capture_loopback_screenshot_png(
         .arg("--disable-sync")
         .arg("--disable-default-apps")
         .arg("--disable-component-update")
+        .arg("--disable-breakpad")
+        .arg("--disable-crash-reporter")
         .arg("--metrics-recording-only")
         .arg("--virtual-time-budget=1500")
         .arg(format!("--user-data-dir={}", profile_dir.display()))
@@ -131,16 +133,20 @@ pub async fn capture_loopback_screenshot_png(
         .context("create ephemeral browser stderr log file")?;
 
     cmd.arg(target_url.as_str())
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr_file));
 
     let started = Instant::now();
-    let status = tokio::time::timeout(Duration::from_secs(25), cmd.status())
-        .await
-        .context("headless browser screenshot timed out after 25s")?
+    let mut tree = jooy_runtime::ManagedProcessTree::spawn(cmd)
         .with_context(|| format!("failed to launch browser {}", browser_bin.display()))?;
+    let wait_res = tokio::time::timeout(Duration::from_secs(25), tree.wait()).await;
+    // Always terminate helper/crashpad descendants so zero handles leak on Windows CI or `--user-data-dir`.
+    let _ = tree.terminate_tree(Duration::from_millis(300)).await;
+
+    let status = wait_res
+        .context("headless browser screenshot timed out after 25s")?
+        .with_context(|| format!("wait on browser {}", browser_bin.display()))?;
 
     if !output_png.is_file() {
         let stderr_text = std::fs::read_to_string(&stderr_log_path).unwrap_or_default();

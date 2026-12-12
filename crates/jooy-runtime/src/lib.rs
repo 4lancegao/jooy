@@ -160,6 +160,7 @@ impl Drop for WinJobHandle {
 impl ManagedProcessTree {
     /// Spawns a command inside its own process group (Unix) or `KILL_ON_JOB_CLOSE` Job Object (Windows).
     pub fn spawn(mut cmd: Command) -> Result<Self> {
+        disable_std_handle_inheritance();
         cmd.stdin(Stdio::null());
 
         #[cfg(unix)]
@@ -260,6 +261,10 @@ impl ManagedProcessTree {
 
     pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         self.child.try_wait()
+    }
+
+    pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.wait().await
     }
 
     /// Terminates the entire process tree and awaits root child exit.
