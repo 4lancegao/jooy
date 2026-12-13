@@ -6,7 +6,7 @@ use std::net::TcpListener as StdTcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -26,7 +26,14 @@ use crate::db::{AppRecord, now_ms};
 use crate::manifest::{AppManifest, PreviewRole, ServiceKind, ServiceSpec};
 
 const DEFAULT_LOG_CAPACITY: usize = 10_000;
-static NEXT_PORT_HINT: AtomicU16 = AtomicU16::new(32100);
+static NEXT_PORT_HINT: OnceLock<AtomicU16> = OnceLock::new();
+
+fn next_port_counter() -> &'static AtomicU16 {
+    NEXT_PORT_HINT.get_or_init(|| {
+        let salt = ((std::process::id() as u64).wrapping_mul(251) % 30_000) as u16;
+        AtomicU16::new(25_000 + salt)
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogEntry {
@@ -63,10 +70,19 @@ struct LogBufferInner {
 pub struct LogBuffer {
     inner: Arc<Mutex<LogBufferInner>>,
     redactor: SecretRedactor,
+    notify: Option<(String, tokio::sync::broadcast::Sender<(String, LogEntry)>)>,
 }
 
 impl LogBuffer {
     pub fn new(capacity: usize, redactor: SecretRedactor) -> Self {
+        Self::with_notifier(capacity, redactor, None)
+    }
+
+    pub fn with_notifier(
+        capacity: usize,
+        redactor: SecretRedactor,
+        notify: Option<(String, tokio::sync::broadcast::Sender<(String, LogEntry)>)>,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(LogBufferInner {
                 capacity: capacity.max(16),
@@ -74,26 +90,34 @@ impl LogBuffer {
                 entries: VecDeque::with_capacity(capacity.min(1024)),
             })),
             redactor,
+            notify,
         }
     }
 
     pub fn push(&self, service: &str, source: &str, level: &str, raw_message: &str) -> u64 {
         let scrubbed = self.redactor.redact(raw_message);
-        let mut guard = self.inner.lock().unwrap();
-        guard.next_cursor += 1;
-        let cursor = guard.next_cursor;
-        if guard.entries.len() >= guard.capacity {
-            guard.entries.pop_front();
+        let entry = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.next_cursor += 1;
+            let cursor = guard.next_cursor;
+            if guard.entries.len() >= guard.capacity {
+                guard.entries.pop_front();
+            }
+            let e = LogEntry {
+                cursor,
+                timestamp_ms: now_ms(),
+                service: service.to_owned(),
+                source: source.to_owned(),
+                level: level.to_owned(),
+                message: scrubbed,
+            };
+            guard.entries.push_back(e.clone());
+            e
+        };
+        if let Some((ref app_id, ref tx)) = self.notify {
+            let _ = tx.send((app_id.clone(), entry.clone()));
         }
-        guard.entries.push_back(LogEntry {
-            cursor,
-            timestamp_ms: now_ms(),
-            service: service.to_owned(),
-            source: source.to_owned(),
-            level: level.to_owned(),
-            message: scrubbed,
-        });
-        cursor
+        entry.cursor
     }
 
     pub fn read(&self, since_cursor: u64, limit: usize, filter: &LogFilter) -> LogReadBatch {
@@ -172,25 +196,38 @@ pub struct AppRuntimeStatus {
 pub struct ServiceRunner {
     running_apps: Arc<AsyncMutex<HashMap<String, RunningAppHandle>>>,
     logs_by_app: Arc<Mutex<HashMap<String, LogBuffer>>>,
+    log_events_tx: tokio::sync::broadcast::Sender<(String, LogEntry)>,
     redactor: SecretRedactor,
     node_bin_dir: Option<PathBuf>,
 }
 
 impl ServiceRunner {
     pub fn new(redactor: SecretRedactor, node_bin_dir: Option<PathBuf>) -> Self {
+        let (log_events_tx, _) = tokio::sync::broadcast::channel(1024);
         Self {
             running_apps: Arc::new(AsyncMutex::new(HashMap::new())),
             logs_by_app: Arc::new(Mutex::new(HashMap::new())),
+            log_events_tx,
             redactor,
             node_bin_dir,
         }
+    }
+
+    pub fn subscribe_logs(&self) -> tokio::sync::broadcast::Receiver<(String, LogEntry)> {
+        self.log_events_tx.subscribe()
     }
 
     pub fn logs_for_app(&self, app_id: &str) -> LogBuffer {
         let mut guard = self.logs_by_app.lock().unwrap();
         guard
             .entry(app_id.to_owned())
-            .or_insert_with(|| LogBuffer::new(DEFAULT_LOG_CAPACITY, self.redactor.clone()))
+            .or_insert_with(|| {
+                LogBuffer::with_notifier(
+                    DEFAULT_LOG_CAPACITY,
+                    self.redactor.clone(),
+                    Some((app_id.to_owned(), self.log_events_tx.clone())),
+                )
+            })
             .clone()
     }
 
@@ -695,10 +732,11 @@ fn prepend_dir_to_path(dir: &Path) -> std::ffi::OsString {
 }
 
 fn allocate_free_loopback_port() -> Result<u16> {
+    let counter = next_port_counter();
     for _ in 0..200 {
-        let candidate = NEXT_PORT_HINT.fetch_add(1, Ordering::Relaxed);
+        let candidate = counter.fetch_add(1, Ordering::Relaxed);
         if candidate > 60_000 {
-            NEXT_PORT_HINT.store(32100, Ordering::Relaxed);
+            counter.store(25_000, Ordering::Relaxed);
         }
         if let Ok(listener) = StdTcpListener::bind(("127.0.0.1", candidate)) {
             let port = listener.local_addr()?.port();

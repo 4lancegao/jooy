@@ -72,7 +72,46 @@ export type AppsListResult = {
 	apps: AppSummary[],
 };
 
+export type ChatMode = "build" | "ask" | "plan";
+
+export type ChatSendParams = {
+	app_id: string,
+	prompt: string,
+	mode?: ChatMode,
+	provider?: string | null,
+	model?: string | null,
+	chat_id?: string | null,
+	wait?: boolean,
+};
+
+export type ChatSummaryWire = {
+	id: string,
+	app_id: string,
+	title: string,
+	created_at_ms: number | null,
+};
+
+export type ChatsListResult = {
+	chats: ChatSummaryWire[],
+};
+
 export type ClientRole = "gui" | "cli" | "mcp" | "pi_session" | "http_scoped";
+
+export type CodeSearchMatchWire = {
+	file: string,
+	line: number,
+	text: string,
+};
+
+export type CodeSearchParams = {
+	app_id: string,
+	query: string,
+	max_results?: number | null,
+};
+
+export type CodeSearchResult = {
+	matches: CodeSearchMatchWire[],
+};
 
 export type CommitInfoWire = {
 	sha: string,
@@ -84,6 +123,31 @@ export type CommitInfoWire = {
 	timestamp_secs: number | null,
 };
 
+export type ComponentSelectionWire = {
+	app_id: string,
+	file: string,
+	line: number,
+	column: number,
+	tag?: string | null,
+	snippet?: string | null,
+	updated_at_ms: number | null,
+};
+
+export type ConsentDecisionScope = "allow_once" | "allow_session" | "allow_always" | "deny";
+
+export type ConsentListResult = {
+	pending: PendingConsentWire[],
+};
+
+export type ConsentRespondParams = {
+	request_id: string,
+	scope: ConsentDecisionScope,
+};
+
+export type ConsentRespondResult = {
+	resolved: boolean,
+};
+
 export type DaemonDiscovery = {
 	pid: number,
 	protocol: ProtocolVersion,
@@ -91,6 +155,26 @@ export type DaemonDiscovery = {
 	http_addr?: string | null,
 	client_token: string,
 	started_at_unix_ms: number | null,
+};
+
+export type DaemonEventWire = {
+	event_type: string,
+	app_id?: string | null,
+	client_name?: string | null,
+	detail: string,
+	timestamp_ms: number | null,
+};
+
+export type DepsAddParams = {
+	app_id: string,
+	packages: string[],
+	dev?: boolean,
+	dry_run?: boolean,
+};
+
+export type DepsAddResult = {
+	installed: boolean,
+	argv: string[],
 };
 
 export type DiagnosticProblemWire = {
@@ -161,6 +245,73 @@ export type EnvVarSchemaItem = {
 	description?: string | null,
 };
 
+export type FileDeleteParams = {
+	app_id: string,
+	path: string,
+};
+
+export type FileDeleteResult = {
+	deleted: boolean,
+};
+
+export type FileEditParams = {
+	app_id: string,
+	path: string,
+	target: string,
+	replacement: string,
+};
+
+export type FileEditResult = {
+	path: string,
+	replacements: number,
+};
+
+export type FileEntryWire = {
+	path: string,
+	is_dir: boolean,
+	size_bytes: number | null,
+};
+
+export type FileReadParams = {
+	app_id: string,
+	path: string,
+};
+
+export type FileReadResult = {
+	path: string,
+	content: string,
+};
+
+export type FileRenameParams = {
+	app_id: string,
+	from_path: string,
+	to_path: string,
+};
+
+export type FileRenameResult = {
+	renamed: boolean,
+};
+
+export type FileWriteParams = {
+	app_id: string,
+	path: string,
+	content: string,
+};
+
+export type FileWriteResult = {
+	path: string,
+	written: boolean,
+};
+
+export type FilesListParams = {
+	app_id: string,
+	sub_dir?: string | null,
+};
+
+export type FilesListResult = {
+	files: FileEntryWire[],
+};
+
 export type HandshakeParams = {
 	client_protocol: ProtocolVersion,
 	requested_role: ClientRole,
@@ -199,6 +350,29 @@ export type LogsReadResult = {
 	truncated: boolean,
 };
 
+export type ModelInfoWire = {
+	id: string,
+	provider: string,
+	display_name: string,
+	source: string,
+	available: boolean,
+};
+
+export type ModelsListResult = {
+	models: ModelInfoWire[],
+};
+
+export type PendingConsentWire = {
+	request_id: string,
+	client_role: ClientRole,
+	client_name: string,
+	tool_name: string,
+	risk: RiskLevel,
+	profile: EnvProfile,
+	summary: string,
+	created_at_ms: number | null,
+};
+
 export type PingParams = {
 	echo?: string | null,
 };
@@ -208,6 +382,38 @@ export type PingResult = {
 	echo?: string | null,
 	daemon_pid: number,
 	protocol: ProtocolVersion,
+};
+
+export type PolicyDecision = "allow" | "ask" | "deny";
+
+export type PolicyListResult = {
+	rules: PolicyRuleWire[],
+};
+
+export type PolicyResetResult = {
+	removed_rules: number,
+};
+
+export type PolicyRuleWire = {
+	role: string,
+	client_name: string,
+	tool_name: string,
+	env_profile: string,
+	decision: PolicyDecision,
+	updated_at_ms: number | null,
+};
+
+export type PolicySetParams = {
+	role?: string | null,
+	client_name: string,
+	tool_name: string,
+	profile?: EnvProfile,
+	decision: PolicyDecision,
+};
+
+export type PolicySetResult = {
+	saved: boolean,
+	effective_decision: PolicyDecision,
 };
 
 export type PreviewScreenshotParams = {
@@ -223,6 +429,20 @@ export type PreviewScreenshotResult = {
 	bytes: number | null,
 	width: number,
 	height: number,
+};
+
+export type PreviewSelectionGetResult = {
+	app_id: string,
+	selection?: ComponentSelectionWire | null,
+};
+
+export type PreviewSelectionSetParams = {
+	app_id: string,
+	file: string,
+	line: number,
+	column: number,
+	tag?: string | null,
+	snippet?: string | null,
 };
 
 export type PreviewSnapshotParams = {
@@ -291,6 +511,33 @@ export type TemplatesListResult = {
 };
 
 export type Toolset = "system" | "apps" | "runtime" | "observe" | "versions" | "agent" | "files" | "integrations" | "danger";
+
+export type TurnCancelResult = {
+	turn_id: string,
+	cancelled: boolean,
+};
+
+export type TurnIdParams = {
+	turn_id: string,
+};
+
+export type TurnStatusResult = {
+	turn_id: string,
+	chat_id: string,
+	app_id: string,
+	mode: ChatMode,
+	status: string,
+	summary?: string | null,
+	commit_sha?: string | null,
+	files_changed: string[],
+	tool_calls: TurnToolCallWire[],
+};
+
+export type TurnToolCallWire = {
+	tool_name: string,
+	summary: string,
+	status: string,
+};
 
 export type VaultUnlockParams = {
 	passphrase: string,

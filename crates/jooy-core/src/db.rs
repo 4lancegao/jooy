@@ -119,6 +119,16 @@ pub struct VersionRecord {
     pub created_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyRuleRecord {
+    pub role: String,
+    pub client_name: String,
+    pub tool_name: String,
+    pub env_profile: String,
+    pub decision: String,
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct CoreDb {
     db_path: PathBuf,
@@ -327,6 +337,83 @@ impl CoreDb {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn upsert_policy_rule(
+        &self,
+        role: &str,
+        client_name: &str,
+        tool_name: &str,
+        env_profile: &str,
+        decision: &str,
+    ) -> Result<()> {
+        let guard = self.conn.lock().unwrap();
+        guard.execute(
+            "INSERT INTO policy_rules (role, client_name, tool_name, env_profile, decision, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(role, client_name, tool_name, env_profile)
+             DO UPDATE SET decision = excluded.decision, updated_at_ms = excluded.updated_at_ms",
+            params![role, client_name, tool_name, env_profile, decision, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn find_policy_decision(
+        &self,
+        role: &str,
+        client_name: &str,
+        tool_name: &str,
+        env_profile: &str,
+    ) -> Result<Option<String>> {
+        let guard = self.conn.lock().unwrap();
+        // Match exact `(role, client_name, tool_name, env_profile)` first, then wildcard `client_name = "*"` or `tool_name = "*"`
+        guard
+            .query_row(
+                "SELECT decision FROM policy_rules
+                 WHERE (role = ?1 OR role = '*')
+                   AND (client_name = ?2 OR client_name = '*')
+                   AND (tool_name = ?3 OR tool_name = '*')
+                   AND (env_profile = ?4 OR env_profile = '*')
+                 ORDER BY
+                   (role = ?1) DESC,
+                   (client_name = ?2) DESC,
+                   (tool_name = ?3) DESC,
+                   (env_profile = ?4) DESC
+                 LIMIT 1",
+                params![role, client_name, tool_name, env_profile],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_policy_rules(&self) -> Result<Vec<PolicyRuleRecord>> {
+        let guard = self.conn.lock().unwrap();
+        let mut stmt = guard.prepare(
+            "SELECT role, client_name, tool_name, env_profile, decision, updated_at_ms
+             FROM policy_rules ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PolicyRuleRecord {
+                role: row.get(0)?,
+                client_name: row.get(1)?,
+                tool_name: row.get(2)?,
+                env_profile: row.get(3)?,
+                decision: row.get(4)?,
+                updated_at_ms: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn reset_policy_rules(&self) -> Result<usize> {
+        let guard = self.conn.lock().unwrap();
+        let removed = guard.execute("DELETE FROM policy_rules", [])?;
+        Ok(removed)
     }
 }
 

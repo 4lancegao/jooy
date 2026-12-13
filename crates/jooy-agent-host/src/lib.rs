@@ -23,10 +23,13 @@ impl JsonlFrameDecoder {
         }
     }
 
-    /// Appends raw stdout bytes from `pi --mode rpc` and extracts all complete JSON records.
-    pub fn push_bytes<T: DeserializeOwned>(&mut self, chunk: &[u8]) -> Result<Vec<T>> {
+    /// Appends raw bytes without decoding yet (used when frame types change mid-stream, e.g. `events.stream`).
+    pub fn feed_bytes(&mut self, chunk: &[u8]) {
         self.buf.extend_from_slice(chunk);
-        let mut out = Vec::new();
+    }
+
+    /// Pops and decodes the single next complete LF-delimited JSON record, if one is buffered.
+    pub fn pop_next_frame<T: DeserializeOwned>(&mut self) -> Result<Option<T>> {
         while let Some(lf_pos) = self.buf.iter().position(|&b| b == b'\n') {
             let mut line = self.buf.split_to(lf_pos);
             self.buf.advance(1); // consume '\n'
@@ -42,6 +45,16 @@ impl JsonlFrameDecoder {
                     String::from_utf8_lossy(&line)
                 )
             })?;
+            return Ok(Some(parsed));
+        }
+        Ok(None)
+    }
+
+    /// Appends raw stdout bytes from `pi --mode rpc` and extracts all complete JSON records.
+    pub fn push_bytes<T: DeserializeOwned>(&mut self, chunk: &[u8]) -> Result<Vec<T>> {
+        self.feed_bytes(chunk);
+        let mut out = Vec::new();
+        while let Some(parsed) = self.pop_next_frame()? {
             out.push(parsed);
         }
         Ok(out)

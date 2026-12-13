@@ -11,8 +11,8 @@ use jooy_agent_host::JsonlFrameDecoder;
 use jooy_api::DISCOVERY_FILENAME;
 use jooy_runtime::ensure_private_dir;
 use jooy_types::{
-    CURRENT_PROTOCOL, ClientRole, DaemonDiscovery, HandshakeParams, HandshakeResult, PingParams,
-    PingResult, RpcRequest, RpcResponse, SystemInfoResult,
+    CURRENT_PROTOCOL, ClientRole, DaemonDiscovery, DaemonEventWire, HandshakeParams,
+    HandshakeResult, PingParams, PingResult, RpcRequest, RpcResponse, SystemInfoResult,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -26,6 +26,7 @@ pub struct RemoteRpcError {
     pub code: i32,
     pub error_key: String,
     pub message: String,
+    pub hint: Option<String>,
 }
 
 impl std::fmt::Display for RemoteRpcError {
@@ -215,6 +216,7 @@ impl DaemonClient {
                         code: err.code,
                         error_key: err.error_key,
                         message: err.message,
+                        hint: err.hint,
                     }));
                 }
                 let val = resp.result.unwrap_or(serde_json::Value::Null);
@@ -238,6 +240,64 @@ impl DaemonClient {
             .call("system.shutdown", &jooy_types::EmptyParams::default())
             .await?;
         Ok(())
+    }
+
+    /// Upgrades this IPC connection into a live unidirectional `DaemonEventWire` stream (`events.stream`).
+    pub async fn into_event_stream(mut self) -> Result<DaemonEventStream> {
+        let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let req_id = format!("req-{seq}");
+        let req = RpcRequest::new(req_id.clone(), "events.stream", serde_json::json!({}));
+        let encoded = JsonlFrameDecoder::encode_record(&req)?;
+        self.stream.write_all(&encoded).await?;
+        self.stream.flush().await?;
+
+        let mut buf = [0u8; 8192];
+        loop {
+            while let Some(resp) = self.decoder.pop_next_frame::<RpcResponse>()? {
+                if resp.id != req_id {
+                    continue;
+                }
+                if let Some(err) = resp.error {
+                    return Err(anyhow::Error::new(RemoteRpcError {
+                        code: err.code,
+                        error_key: err.error_key,
+                        message: err.message,
+                        hint: err.hint,
+                    }));
+                }
+                return Ok(DaemonEventStream {
+                    stream: self.stream,
+                    decoder: self.decoder,
+                });
+            }
+            let n = self.stream.read(&mut buf).await?;
+            if n == 0 {
+                bail!("daemon closed IPC connection while upgrading to events.stream");
+            }
+            self.decoder.feed_bytes(&buf[..n]);
+        }
+    }
+}
+
+/// Live NDJSON event stream upgraded from a `DaemonClient` connection (`TS-E2E-03` / `TS-E2E-04`).
+pub struct DaemonEventStream {
+    stream: Box<dyn AsyncIpcStream>,
+    decoder: JsonlFrameDecoder,
+}
+
+impl DaemonEventStream {
+    pub async fn next_event(&mut self) -> Result<Option<DaemonEventWire>> {
+        let mut buf = [0u8; 8192];
+        loop {
+            if let Some(ev) = self.decoder.pop_next_frame::<DaemonEventWire>()? {
+                return Ok(Some(ev));
+            }
+            let n = self.stream.read(&mut buf).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            self.decoder.feed_bytes(&buf[..n]);
+        }
     }
 }
 
@@ -337,6 +397,7 @@ mod tests {
             workspace_root: dir.path().join("apps"),
             idle_timeout: None,
             privileged_gui_token: Some("secret-out-of-band-gui-token".to_owned()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -401,6 +462,7 @@ mod tests {
             workspace_root: dir.path().join("apps"),
             idle_timeout: None,
             privileged_gui_token: None,
+            ..Default::default()
         })
         .await
         .unwrap();

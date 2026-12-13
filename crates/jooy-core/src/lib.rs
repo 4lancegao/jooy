@@ -7,7 +7,9 @@
 //! - `vcs`: Vendored `git2` version engine with dirty-worktree `workspace-autosave` & WAL DB snapshot restore
 //! - `checks`: Pluggable static & security check pipeline (`bundle-secrets` + `typecheck`)
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use jooy_integrations::{
@@ -29,6 +31,7 @@ use url::Url;
 pub mod apps;
 pub mod checks;
 pub mod db;
+pub mod fs_sandbox;
 pub mod manifest;
 pub mod runner;
 pub mod templates;
@@ -55,6 +58,17 @@ pub struct DoctorReport {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComponentSelectionInfo {
+    pub app_id: String,
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub tag: Option<String>,
+    pub snippet: Option<String>,
+    pub updated_at_ms: i64,
+}
+
 /// Unified domain facade coordinating persistence, runtime secrets, multi-service execution,
 /// version control, preview snapshots/screenshots, and static checks.
 #[derive(Clone)]
@@ -65,6 +79,7 @@ pub struct CoreEngine {
     runner: ServiceRunner,
     secrets: SecretStore,
     redactor: SecretRedactor,
+    selections: Arc<Mutex<HashMap<String, ComponentSelectionInfo>>>,
 }
 
 impl CoreEngine {
@@ -83,7 +98,23 @@ impl CoreEngine {
             runner,
             secrets,
             redactor,
+            selections: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    pub fn db(&self) -> &CoreDb {
+        &self.db
+    }
+
+    pub fn set_selection(&self, sel: ComponentSelectionInfo) {
+        self.selections
+            .lock()
+            .unwrap()
+            .insert(sel.app_id.clone(), sel);
+    }
+
+    pub fn get_selection(&self, app_id: &str) -> Option<ComponentSelectionInfo> {
+        self.selections.lock().unwrap().get(app_id).cloned()
     }
 
     pub fn jooy_home(&self) -> &Path {

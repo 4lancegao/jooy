@@ -9,25 +9,42 @@
 //! - `5`: Security, policy, or locked vault denial (`VAULT_LOCKED`, `UNAUTHORIZED`)
 //! - `124`: Operation timeout (`SERVICE_READY_TIMEOUT`)
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use jooy_api::{DaemonConfig, start_daemon};
+use jooy_api::{DaemonConfig, start_daemon_with_router_factory};
 use jooy_client::{ClientConnectOptions, DaemonClient, RemoteRpcError};
+use jooy_mcp::{
+    McpServerOptions, build_streamable_http_mcp_router, parse_toolsets_arg, run_stdio_mcp_server,
+};
 use jooy_runtime::{default_ipc_endpoint, jooy_home};
 use jooy_types::{
     AppCreateParams, AppDeleteParams, AppDeleteResult, AppDetailResult, AppIdParams,
-    AppImportParams, AppRunParams, AppStatusResult, AppStopResult, AppsListResult, ClientRole,
-    DoctorParams, DoctorResult, EmptyParams, EnvProfile, EnvSchemaParams, EnvSchemaResult,
-    EnvSetSecretParams, EnvSetSecretResult, LogsReadParams, LogsReadResult,
-    PreviewScreenshotParams, PreviewScreenshotResult, PreviewSnapshotParams, PreviewSnapshotResult,
-    ProblemsCheckResult, TemplatesListResult, VaultUnlockParams, VaultUnlockResult,
+    AppImportParams, AppRunParams, AppStatusResult, AppStopResult, AppsListResult, ChatMode,
+    ChatSendParams, ChatsListResult, ClientRole, CodeSearchParams, CodeSearchResult,
+    ConsentDecisionScope, ConsentListResult, ConsentRespondParams, ConsentRespondResult,
+    DepsAddParams, DepsAddResult, DoctorParams, DoctorResult, EmptyParams, EnvProfile,
+    EnvSchemaParams, EnvSchemaResult, EnvSetSecretParams, EnvSetSecretResult, FileDeleteParams,
+    FileDeleteResult, FileEditParams, FileEditResult, FileReadParams, FileReadResult,
+    FileRenameParams, FileRenameResult, FileWriteParams, FileWriteResult, FilesListParams,
+    FilesListResult, LogsReadParams, LogsReadResult, ModelsListResult, PolicyDecision,
+    PolicyListResult, PolicyResetResult, PolicySetParams, PolicySetResult, PreviewScreenshotParams,
+    PreviewScreenshotResult, PreviewSelectionGetResult, PreviewSelectionSetParams,
+    PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult, TemplatesListResult,
+    TurnCancelResult, TurnIdParams, TurnStatusResult, VaultUnlockParams, VaultUnlockResult,
     VersionCheckpointParams, VersionCheckpointResult, VersionDiffParams, VersionDiffResult,
     VersionRevertParams, VersionRevertResult, VersionsListParams, VersionsListResult,
     command_registry,
+};
+
+mod mcp_install;
+use mcp_install::{
+    InstallScope, McpInstallRequest, McpTargetClient, install_mcp_client_config,
+    render_cli_skill_markdown,
 };
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -41,6 +58,57 @@ impl From<ProfileArg> for EnvProfile {
         match val {
             ProfileArg::Sandbox => EnvProfile::Sandbox,
             ProfileArg::Live => EnvProfile::Live,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ChatModeArg {
+    Build,
+    Ask,
+    Plan,
+}
+
+impl From<ChatModeArg> for ChatMode {
+    fn from(val: ChatModeArg) -> Self {
+        match val {
+            ChatModeArg::Build => ChatMode::Build,
+            ChatModeArg::Ask => ChatMode::Ask,
+            ChatModeArg::Plan => ChatMode::Plan,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PolicyDecisionArg {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl From<PolicyDecisionArg> for PolicyDecision {
+    fn from(val: PolicyDecisionArg) -> Self {
+        match val {
+            PolicyDecisionArg::Allow => PolicyDecision::Allow,
+            PolicyDecisionArg::Ask => PolicyDecision::Ask,
+            PolicyDecisionArg::Deny => PolicyDecision::Deny,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ConsentScopeArg {
+    AllowOnce,
+    AllowAlways,
+    Deny,
+}
+
+impl From<ConsentScopeArg> for ConsentDecisionScope {
+    fn from(val: ConsentScopeArg) -> Self {
+        match val {
+            ConsentScopeArg::AllowOnce => ConsentDecisionScope::AllowOnce,
+            ConsentScopeArg::AllowAlways => ConsentDecisionScope::AllowAlways,
+            ConsentScopeArg::Deny => ConsentDecisionScope::Deny,
         }
     }
 }
@@ -68,6 +136,15 @@ enum Commands {
         foreground: bool,
         #[arg(long, default_value_t = 900)]
         idle_timeout_secs: u64,
+        /// Optional loopback HTTP address (`127.0.0.1:<port>`) serving `/rpc`, `/events` SSE, and `/mcp`.
+        #[arg(long)]
+        http: Option<SocketAddr>,
+        /// Comma-separated MCP toolsets for `/mcp` when `--http` is enabled.
+        #[arg(long)]
+        toolsets: Option<String>,
+        /// Enforce read-only mode on `/mcp` when `--http` is enabled.
+        #[arg(long)]
+        read_only: bool,
         #[command(subcommand)]
         action: Option<DaemonAction>,
     },
@@ -190,6 +267,77 @@ enum Commands {
         #[command(subcommand)]
         action: ApiAction,
     },
+    /// Run the Jooy MCP Server over stdio, or install MCP config into external AI coding clients.
+    Mcp {
+        /// Comma-separated toolsets (`default`, `all`, or `system,apps,runtime,observe,versions,agent,files,integrations,danger`).
+        #[arg(long)]
+        toolsets: Option<String>,
+        /// Restrict exposed and executable MCP tools strictly to `RiskLevel::Read`.
+        #[arg(long)]
+        read_only: bool,
+        /// Fallback MCP client name before `initialize` completes.
+        #[arg(long, default_value = "mcp-stdio")]
+        client_name: String,
+        #[command(subcommand)]
+        action: Option<McpAction>,
+    },
+    /// Print the Jooy CLI `SKILL.md` guide for shell-based AI coding agents.
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+    /// Inspect or update the active UI component selection (`data-jooy-loc`).
+    Selection {
+        #[command(subcommand)]
+        action: SelectionAction,
+    },
+    /// Sandboxed file operations inside a managed application's root directory.
+    File {
+        #[command(subcommand)]
+        action: FileAction,
+    },
+    /// Safely install validated npm packages without shell command injection.
+    Deps {
+        #[command(subcommand)]
+        action: DepsAction,
+    },
+    /// List available cloud BYOK, subscription, and local models.
+    Models {
+        #[command(subcommand)]
+        action: ModelsAction,
+    },
+    /// List agent chat threads for an application.
+    Chats { app: String },
+    /// Delegate a prompt (`build` / `ask` / `plan`) to Jooy's built-in agent host.
+    Chat {
+        app: String,
+        prompt: String,
+        #[arg(long, value_enum, default_value_t = ChatModeArg::Build)]
+        mode: ChatModeArg,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        chat_id: Option<String>,
+        #[arg(long, default_value_t = true)]
+        wait: bool,
+    },
+    /// Inspect or cancel an agent turn.
+    Turn {
+        #[command(subcommand)]
+        action: TurnAction,
+    },
+    /// Inspect or configure client authorization policy rules (`X-live` remains capped at `ask`).
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+    /// Inspect or respond to pending interactive consent prompts (requires privileged GUI token).
+    Consent {
+        #[command(subcommand)]
+        action: ConsentAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -266,6 +414,147 @@ enum ApiAction {
     Schema,
 }
 
+#[derive(Debug, Subcommand)]
+enum McpAction {
+    /// Non-destructively merge Jooy MCP configuration into Claude Code, Cursor, Codex, Gemini, or VS Code.
+    Install {
+        #[arg(long, value_enum)]
+        client: McpTargetClient,
+        #[arg(long, value_enum, default_value_t = InstallScope::User)]
+        scope: InstallScope,
+        #[arg(long)]
+        config_path: Option<PathBuf>,
+        #[arg(long)]
+        command: Option<String>,
+        #[arg(long)]
+        toolsets: Option<String>,
+        #[arg(long)]
+        read_only: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillAction {
+    /// Output concise `SKILL.md` documentation to stdout.
+    Print,
+}
+
+#[derive(Debug, Subcommand)]
+enum SelectionAction {
+    Get {
+        app: String,
+    },
+    Set {
+        app: String,
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        line: u32,
+        #[arg(long, default_value_t = 1)]
+        column: u32,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        snippet: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum FileAction {
+    Ls {
+        app: String,
+        #[arg(long)]
+        dir: Option<String>,
+    },
+    Read {
+        app: String,
+        path: String,
+    },
+    Write {
+        app: String,
+        path: String,
+        content: String,
+    },
+    Edit {
+        app: String,
+        path: String,
+        #[arg(long)]
+        old: String,
+        #[arg(long)]
+        new: String,
+    },
+    Mv {
+        app: String,
+        from: String,
+        to: String,
+    },
+    Rm {
+        app: String,
+        path: String,
+    },
+    Search {
+        app: String,
+        query: String,
+        #[arg(long)]
+        max_results: Option<u32>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DepsAction {
+    Add {
+        app: String,
+        #[arg(required = true)]
+        packages: Vec<String>,
+        #[arg(long)]
+        dev: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelsAction {
+    Ls,
+}
+
+#[derive(Debug, Subcommand)]
+enum TurnAction {
+    Status { turn_id: String },
+    Cancel { turn_id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum PolicyAction {
+    Ls,
+    Set {
+        client_name: String,
+        tool_name: String,
+        #[arg(value_enum)]
+        decision: PolicyDecisionArg,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long, value_enum)]
+        profile: Option<ProfileArg>,
+    },
+    Reset,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConsentAction {
+    Ls {
+        #[arg(long, env = "JOOY_PRIVILEGED_GUI_TOKEN")]
+        gui_token: String,
+    },
+    Respond {
+        request_id: String,
+        #[arg(value_enum)]
+        scope: ConsentScopeArg,
+        #[arg(long, env = "JOOY_PRIVILEGED_GUI_TOKEN")]
+        gui_token: String,
+    },
+}
+
 fn main() -> ExitCode {
     // Windows defaults the main thread stack to 1 MiB (vs 8 MiB on macOS/Linux), which unoptimized
     // debug async futures + JSON schema builders exceed (`0xc00000fd` STATUS_STACK_OVERFLOW).
@@ -332,15 +621,24 @@ fn classify_exit_code(err: &anyhow::Error) -> u8 {
             | "INVALID_PARAMS"
             | "INVALID_APP_NAME"
             | "INVALID_ENV_KEY"
+            | "INVALID_PACKAGE_SPEC"
             | "UNKNOWN_TEMPLATE" => 3,
             "APP_NOT_FOUND"
             | "APP_DIR_NOT_FOUND"
             | "APP_NOT_RUNNING"
             | "APP_ALREADY_EXISTS"
             | "TARGET_DIR_NOT_EMPTY" => 4,
-            "VAULT_LOCKED" | "VAULT_DECRYPT_FAILED" | "UNAUTHORIZED" | "ROLE_ESCALATION_DENIED" => {
-                5
-            }
+            "VAULT_LOCKED"
+            | "VAULT_DECRYPT_FAILED"
+            | "UNAUTHORIZED"
+            | "ROLE_ESCALATION_DENIED"
+            | "POLICY_DENIED"
+            | "CONSENT_DENIED"
+            | "CONSENT_NO_APPROVER"
+            | "CONSENT_TIMEOUT"
+            | "AGENT_RECURSION_FORBIDDEN"
+            | "PATH_ESCAPE_BLOCKED"
+            | "SYMLINK_ESCAPE_BLOCKED" => 5,
             _ => 1,
         };
     }
@@ -359,6 +657,9 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
         Commands::Daemon {
             foreground,
             idle_timeout_secs,
+            http,
+            toolsets,
+            read_only,
             action,
         } => {
             if let Some(DaemonAction::Stop) = action {
@@ -382,7 +683,7 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
                 return Ok(0);
             }
 
-            if !foreground {
+            if !foreground && http.is_none() {
                 let mut client =
                     DaemonClient::connect_or_spawn(&default_client_opts(&home)).await?;
                 let info = client.system_info().await?;
@@ -405,14 +706,34 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
                 Some(Duration::from_secs(idle_timeout_secs))
             };
             let privileged_gui_token = std::env::var("JOOY_PRIVILEGED_GUI_TOKEN").ok();
+            let parsed_toolsets = parse_toolsets_arg(toolsets.as_deref())?;
+            let enable_http_mcp = http.is_some();
 
-            let running = Box::pin(start_daemon(DaemonConfig {
-                jooy_home: home,
-                ipc_endpoint,
-                workspace_root,
-                idle_timeout,
-                privileged_gui_token,
-            }))
+            let running = Box::pin(start_daemon_with_router_factory(
+                DaemonConfig {
+                    jooy_home: home,
+                    ipc_endpoint,
+                    workspace_root,
+                    idle_timeout,
+                    privileged_gui_token,
+                    http_bind_addr: http,
+                    extra_http_router: None,
+                },
+                move |handle| {
+                    if enable_http_mcp {
+                        Some(build_streamable_http_mcp_router(
+                            handle,
+                            McpServerOptions {
+                                fallback_client_name: "mcp-http".to_owned(),
+                                enabled_toolsets: parsed_toolsets,
+                                read_only,
+                            },
+                        ))
+                    } else {
+                        None
+                    }
+                },
+            ))
             .await?;
 
             tokio::select! {
@@ -973,6 +1294,494 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
             println!("{}", serde_json::to_string_pretty(&specs)?);
             Ok(0)
         }
+        other => Box::pin(execute_m2_command(&home, cli.json, other)).await,
+    }
+}
+
+async fn execute_m2_command(home: &Path, json_mode: bool, command: Commands) -> Result<u8> {
+    match command {
+        Commands::Mcp {
+            toolsets,
+            read_only,
+            client_name,
+            action,
+        } => {
+            if let Some(McpAction::Install {
+                client,
+                scope,
+                config_path,
+                command: custom_cmd,
+                toolsets: sub_toolsets,
+                read_only: sub_ro,
+            }) = action
+            {
+                let jooy_command = custom_cmd.unwrap_or_else(|| "jooy".to_owned());
+                let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                let report = install_mcp_client_config(&McpInstallRequest {
+                    client,
+                    scope,
+                    project_dir,
+                    explicit_config_path: config_path,
+                    jooy_command,
+                    toolsets: sub_toolsets.or(toolsets),
+                    read_only: sub_ro || read_only,
+                })?;
+                if json_mode {
+                    println!("{}", serde_json::to_string(&report)?);
+                } else {
+                    println!(
+                        "Configured Jooy MCP for {:?} ({:?}) -> {} (changed={})",
+                        report.client, report.scope, report.config_path, report.changed
+                    );
+                }
+                return Ok(0);
+            }
+
+            let parsed_toolsets = parse_toolsets_arg(toolsets.as_deref())?;
+            let mut connect_opts = default_client_opts(home);
+            connect_opts.role = ClientRole::Mcp;
+            connect_opts.client_name = client_name.clone();
+            run_stdio_mcp_server(
+                connect_opts,
+                McpServerOptions {
+                    fallback_client_name: client_name,
+                    enabled_toolsets: parsed_toolsets,
+                    read_only,
+                },
+            )
+            .await?;
+            Ok(0)
+        }
+        Commands::Skill {
+            action: SkillAction::Print,
+        } => {
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "name": "jooy",
+                        "markdown": render_cli_skill_markdown(),
+                    })
+                );
+            } else {
+                print!("{}", render_cli_skill_markdown());
+            }
+            Ok(0)
+        }
+        Commands::Selection { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                SelectionAction::Get { app } => {
+                    let res: PreviewSelectionGetResult = client
+                        .call("preview.selection_get", &AppIdParams { app_id: app })
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else if let Some(s) = res.selection {
+                        println!("{}:{}:{}", s.file, s.line, s.column);
+                    } else {
+                        println!("No active selection.");
+                    }
+                    Ok(0)
+                }
+                SelectionAction::Set {
+                    app,
+                    file,
+                    line,
+                    column,
+                    tag,
+                    snippet,
+                } => {
+                    let res: PreviewSelectionGetResult = client
+                        .call(
+                            "preview.selection_set",
+                            &PreviewSelectionSetParams {
+                                app_id: app,
+                                file,
+                                line,
+                                column,
+                                tag,
+                                snippet,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else if let Some(s) = res.selection {
+                        println!("Selection updated -> {}:{}:{}", s.file, s.line, s.column);
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Commands::File { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                FileAction::Ls { app, dir } => {
+                    let res: FilesListResult = client
+                        .call(
+                            "files.list",
+                            &FilesListParams {
+                                app_id: app,
+                                sub_dir: dir,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        for f in res.files {
+                            println!(
+                                "{} {} ({}B)",
+                                if f.is_dir { "d" } else { "-" },
+                                f.path,
+                                f.size_bytes as u64
+                            );
+                        }
+                    }
+                    Ok(0)
+                }
+                FileAction::Read { app, path } => {
+                    let res: FileReadResult = client
+                        .call("file.read", &FileReadParams { app_id: app, path })
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        print!("{}", res.content);
+                    }
+                    Ok(0)
+                }
+                FileAction::Write { app, path, content } => {
+                    let res: FileWriteResult = client
+                        .call(
+                            "file.write",
+                            &FileWriteParams {
+                                app_id: app,
+                                path,
+                                content,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Wrote {} (written={})", res.path, res.written);
+                    }
+                    Ok(0)
+                }
+                FileAction::Edit {
+                    app,
+                    path,
+                    old,
+                    new,
+                } => {
+                    let res: FileEditResult = client
+                        .call(
+                            "file.edit",
+                            &FileEditParams {
+                                app_id: app,
+                                path,
+                                target: old,
+                                replacement: new,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Edited {} ({} replacement(s))", res.path, res.replacements);
+                    }
+                    Ok(0)
+                }
+                FileAction::Mv { app, from, to } => {
+                    let res: FileRenameResult = client
+                        .call(
+                            "file.rename",
+                            &FileRenameParams {
+                                app_id: app,
+                                from_path: from.clone(),
+                                to_path: to.clone(),
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Renamed {} -> {} (renamed={})", from, to, res.renamed);
+                    }
+                    Ok(0)
+                }
+                FileAction::Rm { app, path } => {
+                    let res: FileDeleteResult = client
+                        .call(
+                            "file.delete",
+                            &FileDeleteParams {
+                                app_id: app,
+                                path: path.clone(),
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Deleted {} (deleted={})", path, res.deleted);
+                    }
+                    Ok(0)
+                }
+                FileAction::Search {
+                    app,
+                    query,
+                    max_results,
+                } => {
+                    let res: CodeSearchResult = client
+                        .call(
+                            "code.search",
+                            &CodeSearchParams {
+                                app_id: app,
+                                query,
+                                max_results,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        for m in res.matches {
+                            println!("{}:{}: {}", m.file, m.line, m.text);
+                        }
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Commands::Deps {
+            action:
+                DepsAction::Add {
+                    app,
+                    packages,
+                    dev,
+                    dry_run,
+                },
+        } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let res: DepsAddResult = client
+                .call(
+                    "deps.add",
+                    &DepsAddParams {
+                        app_id: app,
+                        packages,
+                        dev,
+                        dry_run,
+                    },
+                )
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                println!("installed={} argv={}", res.installed, res.argv.join(" "));
+            }
+            Ok(0)
+        }
+        Commands::Models {
+            action: ModelsAction::Ls,
+        } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let res: ModelsListResult = client.call("models.list", &EmptyParams::default()).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                for m in res.models {
+                    println!(
+                        "{:<16} {:<30} source={} available={}",
+                        m.provider, m.id, m.source, m.available
+                    );
+                }
+            }
+            Ok(0)
+        }
+        Commands::Chats { app } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let res: ChatsListResult = client
+                .call("chats.list", &AppIdParams { app_id: app })
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                for c in res.chats {
+                    println!("{} — {}", c.id, c.title);
+                }
+            }
+            Ok(0)
+        }
+        Commands::Chat {
+            app,
+            prompt,
+            mode,
+            provider,
+            model,
+            chat_id,
+            wait,
+        } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let res: TurnStatusResult = client
+                .call(
+                    "chat.send",
+                    &ChatSendParams {
+                        app_id: app,
+                        prompt,
+                        mode: mode.into(),
+                        provider,
+                        model,
+                        chat_id,
+                        wait,
+                    },
+                )
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                println!(
+                    "[turn={} status={}]\n{}",
+                    res.turn_id,
+                    res.status,
+                    res.summary.as_deref().unwrap_or("")
+                );
+            }
+            Ok(0)
+        }
+        Commands::Turn { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                TurnAction::Status { turn_id } => {
+                    let res: TurnStatusResult = client
+                        .call("turn.status", &TurnIdParams { turn_id })
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("turn={} status={}", res.turn_id, res.status);
+                    }
+                    Ok(0)
+                }
+                TurnAction::Cancel { turn_id } => {
+                    let res: TurnCancelResult = client
+                        .call("turn.cancel", &TurnIdParams { turn_id })
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("turn={} cancelled={}", res.turn_id, res.cancelled);
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Commands::Policy { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                PolicyAction::Ls => {
+                    let res: PolicyListResult =
+                        client.call("policy.list", &EmptyParams::default()).await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        for r in res.rules {
+                            println!(
+                                "{} {} {} {} -> {:?}",
+                                r.role, r.client_name, r.tool_name, r.env_profile, r.decision
+                            );
+                        }
+                    }
+                    Ok(0)
+                }
+                PolicyAction::Set {
+                    client_name,
+                    tool_name,
+                    decision,
+                    role,
+                    profile,
+                } => {
+                    let res: PolicySetResult = client
+                        .call(
+                            "policy.set",
+                            &PolicySetParams {
+                                role,
+                                client_name,
+                                tool_name,
+                                profile: profile.map(Into::into).unwrap_or(EnvProfile::Sandbox),
+                                decision: decision.into(),
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Policy saved (effective={:?})", res.effective_decision);
+                    }
+                    Ok(0)
+                }
+                PolicyAction::Reset => {
+                    let res: PolicyResetResult =
+                        client.call("policy.reset", &EmptyParams::default()).await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Reset {} policy rule(s).", res.removed_rules);
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Commands::Consent { action } => match action {
+            ConsentAction::Ls { gui_token } => {
+                let mut opts = default_client_opts(home);
+                opts.role = ClientRole::Gui;
+                opts.client_name = "jooy-gui-cli".to_owned();
+                opts.explicit_token = Some(gui_token);
+                let mut client = DaemonClient::connect_existing(&opts).await?;
+                let res: ConsentListResult =
+                    client.call("consent.list", &EmptyParams::default()).await?;
+                if json_mode {
+                    println!("{}", serde_json::to_string(&res)?);
+                } else {
+                    for p in res.pending {
+                        println!(
+                            "{} [{}] {} -> {}",
+                            p.request_id, p.client_name, p.tool_name, p.summary
+                        );
+                    }
+                }
+                Ok(0)
+            }
+            ConsentAction::Respond {
+                request_id,
+                scope,
+                gui_token,
+            } => {
+                let mut opts = default_client_opts(home);
+                opts.role = ClientRole::Gui;
+                opts.client_name = "jooy-gui-cli".to_owned();
+                opts.explicit_token = Some(gui_token);
+                let mut client = DaemonClient::connect_existing(&opts).await?;
+                let res: ConsentRespondResult = client
+                    .call(
+                        "consent.respond",
+                        &ConsentRespondParams {
+                            request_id,
+                            scope: scope.into(),
+                        },
+                    )
+                    .await?;
+                if json_mode {
+                    println!("{}", serde_json::to_string(&res)?);
+                } else {
+                    println!("Consent resolved={}", res.resolved);
+                }
+                Ok(0)
+            }
+        },
+        _ => unreachable!("handled in execute_cli"),
     }
 }
 

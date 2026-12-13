@@ -9,7 +9,7 @@ use serde_json::Value;
 use specta::Type;
 
 /// Current daemon wire protocol version (`major.minor`).
-pub const CURRENT_PROTOCOL: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
+pub const CURRENT_PROTOCOL: ProtocolVersion = ProtocolVersion { major: 1, minor: 2 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
 pub struct ProtocolVersion {
@@ -546,6 +546,330 @@ pub struct VaultUnlockResult {
     pub unlocked: bool,
 }
 
+// ============================================================================
+// M2: Component Selection, Sandboxed Files, Policy & Consent, and Frozen Agent Contracts (`M2-T01`..`M2-T08`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ComponentSelectionWire {
+    pub app_id: String,
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub tag: Option<String>,
+    pub snippet: Option<String>,
+    pub updated_at_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PreviewSelectionGetResult {
+    pub app_id: String,
+    pub selection: Option<ComponentSelectionWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PreviewSelectionSetParams {
+    pub app_id: String,
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FilesListParams {
+    pub app_id: String,
+    #[serde(default)]
+    pub sub_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileEntryWire {
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FilesListResult {
+    pub files: Vec<FileEntryWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileReadParams {
+    pub app_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileReadResult {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct CodeSearchParams {
+    pub app_id: String,
+    pub query: String,
+    #[serde(default)]
+    pub max_results: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct CodeSearchMatchWire {
+    pub file: String,
+    pub line: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct CodeSearchResult {
+    pub matches: Vec<CodeSearchMatchWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileWriteParams {
+    pub app_id: String,
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileWriteResult {
+    pub path: String,
+    pub written: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileEditParams {
+    pub app_id: String,
+    pub path: String,
+    pub target: String,
+    pub replacement: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileEditResult {
+    pub path: String,
+    pub replacements: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileRenameParams {
+    pub app_id: String,
+    pub from_path: String,
+    pub to_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileRenameResult {
+    pub renamed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileDeleteParams {
+    pub app_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct FileDeleteResult {
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct DepsAddParams {
+    pub app_id: String,
+    pub packages: Vec<String>,
+    #[serde(default)]
+    pub dev: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct DepsAddResult {
+    pub installed: bool,
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyDecision {
+    Allow,
+    Ask,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsentDecisionScope {
+    AllowOnce,
+    AllowSession,
+    AllowAlways,
+    Deny,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PolicyRuleWire {
+    pub role: String,
+    pub client_name: String,
+    pub tool_name: String,
+    pub env_profile: String,
+    pub decision: PolicyDecision,
+    pub updated_at_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PolicyListResult {
+    pub rules: Vec<PolicyRuleWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PolicySetParams {
+    #[serde(default)]
+    pub role: Option<String>,
+    pub client_name: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub profile: EnvProfile,
+    pub decision: PolicyDecision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PolicySetResult {
+    pub saved: bool,
+    pub effective_decision: PolicyDecision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PolicyResetResult {
+    pub removed_rules: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PendingConsentWire {
+    pub request_id: String,
+    pub client_role: ClientRole,
+    pub client_name: String,
+    pub tool_name: String,
+    pub risk: RiskLevel,
+    pub profile: EnvProfile,
+    pub summary: String,
+    pub created_at_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ConsentListResult {
+    pub pending: Vec<PendingConsentWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ConsentRespondParams {
+    pub request_id: String,
+    pub scope: ConsentDecisionScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ConsentRespondResult {
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMode {
+    #[default]
+    Build,
+    Ask,
+    Plan,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ModelInfoWire {
+    pub id: String,
+    pub provider: String,
+    pub display_name: String,
+    pub source: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ModelsListResult {
+    pub models: Vec<ModelInfoWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ChatSummaryWire {
+    pub id: String,
+    pub app_id: String,
+    pub title: String,
+    pub created_at_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ChatsListResult {
+    pub chats: Vec<ChatSummaryWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ChatSendParams {
+    pub app_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub mode: ChatMode,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub wait: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct TurnToolCallWire {
+    pub tool_name: String,
+    pub summary: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct TurnStatusResult {
+    pub turn_id: String,
+    pub chat_id: String,
+    pub app_id: String,
+    pub mode: ChatMode,
+    pub status: String,
+    pub summary: Option<String>,
+    pub commit_sha: Option<String>,
+    pub files_changed: Vec<String>,
+    pub tool_calls: Vec<TurnToolCallWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct TurnIdParams {
+    pub turn_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct TurnCancelResult {
+    pub turn_id: String,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct DaemonEventWire {
+    pub event_type: String,
+    pub app_id: Option<String>,
+    pub client_name: Option<String>,
+    pub detail: String,
+    pub timestamp_ms: f64,
+}
+
 /// Single-source-of-truth command registration entry.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CommandSpec {
@@ -842,6 +1166,226 @@ pub fn command_registry() -> Vec<CommandSpec> {
             input_schema: schema_value::<VaultUnlockParams>(),
             output_schema: schema_value::<VaultUnlockResult>(),
         },
+        CommandSpec {
+            name: "preview.selection_get".to_owned(),
+            summary: "Read the UI component currently selected by the user in Jooy Preview (`data-jooy-loc`).".to_owned(),
+            toolset: Toolset::Observe,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("preview_selection_get".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "selection get".to_owned(),
+            input_schema: schema_value::<AppIdParams>(),
+            output_schema: schema_value::<PreviewSelectionGetResult>(),
+        },
+        CommandSpec {
+            name: "preview.selection_set".to_owned(),
+            summary: "Update the active UI component selection from the preview inspector.".to_owned(),
+            toolset: Toolset::Observe,
+            risk: RiskLevel::Write,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("GUI inspector event producer; external agents read via preview_selection_get.".to_owned()),
+            cli_subcommand: "selection set".to_owned(),
+            input_schema: schema_value::<PreviewSelectionSetParams>(),
+            output_schema: schema_value::<PreviewSelectionGetResult>(),
+        },
+        CommandSpec {
+            name: "files.list".to_owned(),
+            summary: "List files inside an application's sandboxed root directory.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("files_list".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "file ls".to_owned(),
+            input_schema: schema_value::<FilesListParams>(),
+            output_schema: schema_value::<FilesListResult>(),
+        },
+        CommandSpec {
+            name: "file.read".to_owned(),
+            summary: "Read a UTF-8 file strictly inside an application's sandboxed root directory.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("file_read".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "file read".to_owned(),
+            input_schema: schema_value::<FileReadParams>(),
+            output_schema: schema_value::<FileReadResult>(),
+        },
+        CommandSpec {
+            name: "code.search".to_owned(),
+            summary: "Search source files inside an application's sandboxed root directory.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("code_search".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "file search".to_owned(),
+            input_schema: schema_value::<CodeSearchParams>(),
+            output_schema: schema_value::<CodeSearchResult>(),
+        },
+        CommandSpec {
+            name: "file.write".to_owned(),
+            summary: "Create or overwrite a file strictly inside an application's sandboxed root directory.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("file_write".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "file write".to_owned(),
+            input_schema: schema_value::<FileWriteParams>(),
+            output_schema: schema_value::<FileWriteResult>(),
+        },
+        CommandSpec {
+            name: "file.edit".to_owned(),
+            summary: "Replace an exact string occurrence inside a sandboxed application file.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("file_edit".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "file edit".to_owned(),
+            input_schema: schema_value::<FileEditParams>(),
+            output_schema: schema_value::<FileEditResult>(),
+        },
+        CommandSpec {
+            name: "file.rename".to_owned(),
+            summary: "Move or rename a file strictly inside an application's sandboxed root directory.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("file_rename".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "file mv".to_owned(),
+            input_schema: schema_value::<FileRenameParams>(),
+            output_schema: schema_value::<FileRenameResult>(),
+        },
+        CommandSpec {
+            name: "file.delete".to_owned(),
+            summary: "Delete a file or subdirectory inside an application's sandboxed root directory.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Destructive,
+            mcp_tool: Some("file_delete".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "file rm".to_owned(),
+            input_schema: schema_value::<FileDeleteParams>(),
+            output_schema: schema_value::<FileDeleteResult>(),
+        },
+        CommandSpec {
+            name: "deps.add".to_owned(),
+            summary: "Install validated npm packages into an application without shell execution.".to_owned(),
+            toolset: Toolset::Files,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("deps_add".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "deps add".to_owned(),
+            input_schema: schema_value::<DepsAddParams>(),
+            output_schema: schema_value::<DepsAddResult>(),
+        },
+        CommandSpec {
+            name: "models.list".to_owned(),
+            summary: "List configured cloud BYOK, subscription, and local (Ollama / LM Studio / vLLM) models.".to_owned(),
+            toolset: Toolset::Agent,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("models_list".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "models ls".to_owned(),
+            input_schema: schema_value::<EmptyParams>(),
+            output_schema: schema_value::<ModelsListResult>(),
+        },
+        CommandSpec {
+            name: "chats.list".to_owned(),
+            summary: "List agent conversation threads for an application.".to_owned(),
+            toolset: Toolset::Agent,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("chats_list".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "chats".to_owned(),
+            input_schema: schema_value::<AppIdParams>(),
+            output_schema: schema_value::<ChatsListResult>(),
+        },
+        CommandSpec {
+            name: "chat.send".to_owned(),
+            summary: "Delegate an application task (`build` / `ask` / `plan`) to Jooy's built-in `pi` coding agent.".to_owned(),
+            toolset: Toolset::Agent,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("chat_send".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "chat".to_owned(),
+            input_schema: schema_value::<ChatSendParams>(),
+            output_schema: schema_value::<TurnStatusResult>(),
+        },
+        CommandSpec {
+            name: "turn.status".to_owned(),
+            summary: "Poll progress, tool calls, modified files, and resulting commit for an agent turn.".to_owned(),
+            toolset: Toolset::Agent,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("turn_status".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "turn status".to_owned(),
+            input_schema: schema_value::<TurnIdParams>(),
+            output_schema: schema_value::<TurnStatusResult>(),
+        },
+        CommandSpec {
+            name: "turn.cancel".to_owned(),
+            summary: "Abort an in-progress built-in `pi` agent turn.".to_owned(),
+            toolset: Toolset::Agent,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("turn_cancel".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "turn cancel".to_owned(),
+            input_schema: schema_value::<TurnIdParams>(),
+            output_schema: schema_value::<TurnCancelResult>(),
+        },
+        CommandSpec {
+            name: "policy.list".to_owned(),
+            summary: "List configured client authorization policy rules.".to_owned(),
+            toolset: Toolset::System,
+            risk: RiskLevel::Read,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: authorization policies are managed by user CLI or privileged GUI.".to_owned()),
+            cli_subcommand: "policy ls".to_owned(),
+            input_schema: schema_value::<EmptyParams>(),
+            output_schema: schema_value::<PolicyListResult>(),
+        },
+        CommandSpec {
+            name: "policy.set".to_owned(),
+            summary: "Grant or deny a tool permission rule for a client (`X-live` remains capped at `ask`).".to_owned(),
+            toolset: Toolset::Danger,
+            risk: RiskLevel::Write,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: Agents must never modify their own authorization rules.".to_owned()),
+            cli_subcommand: "policy set".to_owned(),
+            input_schema: schema_value::<PolicySetParams>(),
+            output_schema: schema_value::<PolicySetResult>(),
+        },
+        CommandSpec {
+            name: "policy.reset".to_owned(),
+            summary: "Reset custom authorization rules back to Jooy's default risk matrix.".to_owned(),
+            toolset: Toolset::Danger,
+            risk: RiskLevel::Write,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: Agents must never reset authorization rules.".to_owned()),
+            cli_subcommand: "policy reset".to_owned(),
+            input_schema: schema_value::<EmptyParams>(),
+            output_schema: schema_value::<PolicyResetResult>(),
+        },
+        CommandSpec {
+            name: "consent.list".to_owned(),
+            summary: "List pending interactive consent requests awaiting privileged GUI approval.".to_owned(),
+            toolset: Toolset::System,
+            risk: RiskLevel::Read,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: consent approval queue belongs strictly to privileged GUI.".to_owned()),
+            cli_subcommand: "consent ls".to_owned(),
+            input_schema: schema_value::<EmptyParams>(),
+            output_schema: schema_value::<ConsentListResult>(),
+        },
+        CommandSpec {
+            name: "consent.respond".to_owned(),
+            summary: "Approve or deny a pending consent prompt from the privileged GUI.".to_owned(),
+            toolset: Toolset::Danger,
+            risk: RiskLevel::Write,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: Agents must never self-approve consent prompts.".to_owned()),
+            cli_subcommand: "consent respond".to_owned(),
+            input_schema: schema_value::<ConsentRespondParams>(),
+            output_schema: schema_value::<ConsentRespondResult>(),
+        },
     ]
 }
 
@@ -937,7 +1481,50 @@ pub fn export_typescript_bindings() -> Result<String, String> {
         .register::<EnvSetSecretParams>()
         .register::<EnvSetSecretResult>()
         .register::<VaultUnlockParams>()
-        .register::<VaultUnlockResult>();
+        .register::<VaultUnlockResult>()
+        .register::<ComponentSelectionWire>()
+        .register::<PreviewSelectionGetResult>()
+        .register::<PreviewSelectionSetParams>()
+        .register::<FilesListParams>()
+        .register::<FileEntryWire>()
+        .register::<FilesListResult>()
+        .register::<FileReadParams>()
+        .register::<FileReadResult>()
+        .register::<CodeSearchParams>()
+        .register::<CodeSearchMatchWire>()
+        .register::<CodeSearchResult>()
+        .register::<FileWriteParams>()
+        .register::<FileWriteResult>()
+        .register::<FileEditParams>()
+        .register::<FileEditResult>()
+        .register::<FileRenameParams>()
+        .register::<FileRenameResult>()
+        .register::<FileDeleteParams>()
+        .register::<FileDeleteResult>()
+        .register::<DepsAddParams>()
+        .register::<DepsAddResult>()
+        .register::<PolicyDecision>()
+        .register::<ConsentDecisionScope>()
+        .register::<PolicyRuleWire>()
+        .register::<PolicyListResult>()
+        .register::<PolicySetParams>()
+        .register::<PolicySetResult>()
+        .register::<PolicyResetResult>()
+        .register::<PendingConsentWire>()
+        .register::<ConsentListResult>()
+        .register::<ConsentRespondParams>()
+        .register::<ConsentRespondResult>()
+        .register::<ChatMode>()
+        .register::<ModelInfoWire>()
+        .register::<ModelsListResult>()
+        .register::<ChatSummaryWire>()
+        .register::<ChatsListResult>()
+        .register::<ChatSendParams>()
+        .register::<TurnToolCallWire>()
+        .register::<TurnStatusResult>()
+        .register::<TurnIdParams>()
+        .register::<TurnCancelResult>()
+        .register::<DaemonEventWire>();
 
     let exporter = specta_typescript::Typescript::default()
         .header("// @generated by `jooy-types` (specta). Do not edit manually.\n");

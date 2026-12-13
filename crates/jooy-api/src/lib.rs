@@ -1,39 +1,71 @@
-//! Jooy Daemon IPC JSON-RPC server, three-tier credential verification,
-//! `major.minor` protocol handshake, M1 command dispatcher, and idle lifecycle (`M0-T04` / `M1-T13`).
+//! Jooy Daemon IPC & loopback HTTP JSON-RPC server, three-tier credential verification,
+//! `PolicyEngine` + `ConsentBroker` enforcement, real-time `DaemonEventBus` (IPC `events.subscribe`
+//! + HTTP `/events` SSE), `FakeAgentHost` (`M2-T08`), and anti-DNS-rebinding HTTP middleware (`M2-T01` / `M2-T02`).
 
+use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use axum::extract::State;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::stream::Stream;
 use jooy_agent_host::JsonlFrameDecoder;
-use jooy_core::CoreEngine;
+use jooy_core::db::now_ms;
+use jooy_core::fs_sandbox::{
+    add_dependencies_safely, delete_sandboxed_file, edit_sandboxed_file, list_sandboxed_files,
+    read_sandboxed_file, rename_sandboxed_file, search_sandboxed_code, write_sandboxed_file,
+};
 use jooy_core::runner::{AppRuntimeStatus, LogFilter};
 use jooy_core::templates::builtin_templates;
+use jooy_core::{ComponentSelectionInfo, CoreEngine};
 use jooy_runtime::ensure_private_dir;
 use jooy_types::{
     AppCreateParams, AppDeleteParams, AppDeleteResult, AppDetailResult, AppIdParams,
     AppImportParams, AppRunParams, AppStatusResult, AppStopResult, AppsListResult,
-    CURRENT_PROTOCOL, ClientRole, CommitInfoWire, DaemonDiscovery, DiagnosticProblemWire,
-    DoctorCheckWire, DoctorParams, DoctorResult, DomNodeWire, EnvSchemaParams, EnvSchemaResult,
-    EnvSetSecretParams, EnvSetSecretResult, HandshakeParams, HandshakeResult, LogEntryWire,
-    LogsReadParams, LogsReadResult, PingParams, PingResult, PreviewScreenshotParams,
-    PreviewScreenshotResult, PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult,
-    RpcRequest, RpcResponse, ServiceRuntimeWire, ShutdownResult, SystemInfoResult, TemplateSummary,
-    TemplatesListResult, VaultUnlockParams, VaultUnlockResult, VersionCheckpointParams,
-    VersionCheckpointResult, VersionCompatibility, VersionDiffParams, VersionDiffResult,
-    VersionRevertParams, VersionRevertResult, VersionsListParams, VersionsListResult,
-    command_registry,
+    CURRENT_PROTOCOL, ChatSendParams, ChatsListResult, ClientRole, CodeSearchMatchWire,
+    CodeSearchParams, CodeSearchResult, CommitInfoWire, ComponentSelectionWire, ConsentListResult,
+    ConsentRespondParams, ConsentRespondResult, DaemonDiscovery, DaemonEventWire, DepsAddParams,
+    DepsAddResult, DiagnosticProblemWire, DoctorCheckWire, DoctorParams, DoctorResult, DomNodeWire,
+    EnvProfile, EnvSchemaParams, EnvSchemaResult, EnvSetSecretParams, EnvSetSecretResult,
+    FileDeleteParams, FileDeleteResult, FileEditParams, FileEditResult, FileEntryWire,
+    FileReadParams, FileReadResult, FileRenameParams, FileRenameResult, FileWriteParams,
+    FileWriteResult, FilesListParams, FilesListResult, HandshakeParams, HandshakeResult,
+    LogEntryWire, LogsReadParams, LogsReadResult, ModelsListResult, PingParams, PingResult,
+    PolicyDecision, PolicyListResult, PolicyResetResult, PolicySetParams, PolicySetResult,
+    PreviewScreenshotParams, PreviewScreenshotResult, PreviewSelectionGetResult,
+    PreviewSelectionSetParams, PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult,
+    RiskLevel, RpcRequest, RpcResponse, ServiceRuntimeWire, ShutdownResult, SystemInfoResult,
+    TemplateSummary, TemplatesListResult, TurnCancelResult, TurnIdParams, VaultUnlockParams,
+    VaultUnlockResult, VersionCheckpointParams, VersionCheckpointResult, VersionCompatibility,
+    VersionDiffParams, VersionDiffResult, VersionRevertParams, VersionRevertResult,
+    VersionsListParams, VersionsListResult, command_registry,
 };
 use rand::Rng;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+pub mod mock_agent;
+pub mod policy;
+
+use mock_agent::FakeAgentHost;
+use policy::{
+    ConsentBroker, DaemonEventBus, GuiApproverGuard, PolicyEngine, profile_str, role_str,
+};
 
 pub const DISCOVERY_FILENAME: &str = "daemon.json";
 
-#[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct DaemonConfig {
     pub jooy_home: PathBuf,
     pub ipc_endpoint: String,
@@ -42,12 +74,55 @@ pub struct DaemonConfig {
     /// Optional out-of-band privileged GUI token (passed via private env/pipe by Tauri host,
     /// NEVER persisted in `daemon.json`).
     pub privileged_gui_token: Option<String>,
+    /// Optional loopback HTTP endpoint (`127.0.0.1:<port>`) serving `/rpc`, `/events`, and `/mcp`.
+    pub http_bind_addr: Option<SocketAddr>,
+    /// Optional additional HTTP sub-router (used by `jooy-mcp` to mount Streamable HTTP `/mcp`
+    /// behind the same `Host`/`Origin` anti-rebinding & Bearer-token guard!).
+    pub extra_http_router: Option<Router>,
+}
+
+/// Public in-process handle allowing `jooy-mcp` HTTP mode to execute authenticated commands
+/// and subscribe to live `DaemonEventBus` events without IPC double-hopping.
+#[derive(Clone)]
+pub struct DaemonHandle {
+    shared: Arc<DaemonShared>,
+}
+
+impl DaemonHandle {
+    pub fn events(&self) -> &DaemonEventBus {
+        &self.shared.events
+    }
+
+    pub fn engine(&self) -> &CoreEngine {
+        &self.shared.engine
+    }
+
+    pub async fn execute_in_process(
+        &self,
+        role: ClientRole,
+        client_name: &str,
+        req: RpcRequest,
+    ) -> RpcResponse {
+        Box::pin(execute_authorized_command(
+            &self.shared,
+            role,
+            client_name,
+            req,
+        ))
+        .await
+    }
 }
 
 struct DaemonShared {
-    cfg: DaemonConfig,
+    cfg_jooy_home: PathBuf,
+    cfg_ipc_endpoint: String,
+    privileged_gui_token: Option<String>,
     client_token: String,
     engine: CoreEngine,
+    policy: PolicyEngine,
+    consent: ConsentBroker,
+    events: DaemonEventBus,
+    agent_host: FakeAgentHost,
     active_connections: AtomicUsize,
     last_activity_ms: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
@@ -62,6 +137,7 @@ impl DaemonShared {
 
 pub struct RunningDaemon {
     pub discovery: DaemonDiscovery,
+    pub handle: DaemonHandle,
     shutdown_tx: watch::Sender<bool>,
     join_handle: tokio::task::JoinHandle<Result<()>>,
 }
@@ -110,30 +186,100 @@ fn write_discovery_atomic(jooy_home: &Path, discovery: &DaemonDiscovery) -> Resu
     Ok(final_path)
 }
 
-/// Starts the daemon IPC listener and writes `JOOY_HOME/daemon.json`.
+/// Starts the daemon IPC listener (and optional loopback HTTP server) and writes `JOOY_HOME/daemon.json`.
 pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon> {
+    start_daemon_with_router_factory(cfg, |_| None).await
+}
+
+/// Starts the daemon and builds an optional sub-router (e.g., `/mcp` Streamable HTTP) initialized
+/// with the live `DaemonHandle` before binding the HTTP listener.
+pub async fn start_daemon_with_router_factory<F>(
+    mut cfg: DaemonConfig,
+    router_factory: F,
+) -> Result<RunningDaemon>
+where
+    F: FnOnce(DaemonHandle) -> Option<Router>,
+{
     ensure_private_dir(&cfg.jooy_home)?;
     let engine = CoreEngine::open(cfg.jooy_home.clone(), cfg.workspace_root.clone())?;
+    let policy = PolicyEngine::new(engine.db().clone());
+    let events = DaemonEventBus::new();
+    let consent = ConsentBroker::new(policy.clone(), events.clone());
+    let agent_host = FakeAgentHost::new();
+
+    // Forward real-time runner log lines onto `DaemonEventBus` so MCP `jooy://apps/{id}/logs` subscribers wake in < 50ms!
+    {
+        let mut log_rx = engine.runner().subscribe_logs();
+        let ev_bus = events.clone();
+        tokio::spawn(async move {
+            while let Ok((app_id, entry)) = log_rx.recv().await {
+                let kind = if entry.level == "error" {
+                    "log.error"
+                } else {
+                    "log.appended"
+                };
+                ev_bus.emit(
+                    kind,
+                    Some(app_id),
+                    Some(entry.service),
+                    format!("[{}] {}", entry.source, entry.message),
+                );
+            }
+        });
+    }
+
     let client_token = generate_hex_token();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let shared = Arc::new(DaemonShared {
+        cfg_jooy_home: cfg.jooy_home.clone(),
+        cfg_ipc_endpoint: cfg.ipc_endpoint.clone(),
+        privileged_gui_token: cfg.privileged_gui_token.clone(),
+        client_token: client_token.clone(),
+        engine,
+        policy,
+        consent,
+        events,
+        agent_host,
+        active_connections: AtomicUsize::new(0),
+        last_activity_ms: AtomicU64::new(now_unix_ms() as u64),
+        shutdown_tx: shutdown_tx.clone(),
+    });
+    let handle = DaemonHandle {
+        shared: Arc::clone(&shared),
+    };
+
+    if cfg.extra_http_router.is_none() {
+        cfg.extra_http_router = router_factory(handle.clone());
+    }
+
+    let (http_addr_str, http_task) = if let Some(bind_addr) = cfg.http_bind_addr {
+        if !bind_addr.ip().is_loopback() {
+            anyhow::bail!(
+                "HTTP_NON_LOOPBACK_FORBIDDEN: Jooy HTTP daemon must bind strictly to loopback (127.0.0.1 / ::1), got {bind_addr}"
+            );
+        }
+        let tcp = TcpListener::bind(bind_addr)
+            .await
+            .with_context(|| format!("bind daemon HTTP server on {bind_addr}"))?;
+        let local_addr = tcp.local_addr()?;
+        let app = build_protected_http_router(Arc::clone(&shared), cfg.extra_http_router.take());
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(tcp, app).await;
+        });
+        (Some(local_addr.to_string()), Some(task))
+    } else {
+        (None, None)
+    };
 
     let discovery = DaemonDiscovery {
         pid: std::process::id(),
         protocol: CURRENT_PROTOCOL,
         ipc_endpoint: cfg.ipc_endpoint.clone(),
-        http_addr: None,
-        client_token: client_token.clone(),
+        http_addr: http_addr_str,
+        client_token,
         started_at_unix_ms: now_unix_ms(),
     };
-
-    let shared = Arc::new(DaemonShared {
-        engine,
-        cfg: cfg.clone(),
-        client_token,
-        active_connections: AtomicUsize::new(0),
-        last_activity_ms: AtomicU64::new(now_unix_ms() as u64),
-        shutdown_tx: shutdown_tx.clone(),
-    });
 
     #[cfg(unix)]
     let listener = bind_unix_socket_safely(&cfg.ipc_endpoint).await?;
@@ -186,6 +332,9 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon> {
         if let Some(wd) = idle_watchdog {
             wd.abort();
         }
+        if let Some(ht) = http_task {
+            ht.abort();
+        }
         shared_for_loop.engine.runner().stop_all().await;
         let _ = std::fs::remove_file(&discovery_path);
         #[cfg(unix)]
@@ -201,10 +350,164 @@ pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon> {
 
     Ok(RunningDaemon {
         discovery,
+        handle,
         shutdown_tx,
         join_handle,
     })
 }
+
+// ============================================================================
+// Protected Loopback HTTP Server (`/rpc`, `/events` SSE, `/mcp`) (`TS-INT-01`)
+// ============================================================================
+
+fn build_protected_http_router(shared: Arc<DaemonShared>, extra_router: Option<Router>) -> Router {
+    let mut base = Router::new()
+        .route("/rpc", post(http_rpc_handler))
+        .route("/events", get(http_sse_events_handler))
+        .with_state(Arc::clone(&shared));
+
+    if let Some(extra) = extra_router {
+        base = base.merge(extra);
+    }
+
+    base.layer(middleware::from_fn_with_state(
+        shared,
+        anti_rebinding_and_bearer_guard,
+    ))
+}
+
+fn is_loopback_host_header(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim();
+    if let Some(rest) = trimmed.strip_prefix("[::1]") {
+        return rest.is_empty() || rest.starts_with(':');
+    }
+    let host_only = trimmed.split(':').next().unwrap_or("");
+    host_only.eq_ignore_ascii_case("127.0.0.1") || host_only.eq_ignore_ascii_case("localhost")
+}
+
+fn is_allowed_origin_header(raw_origin: &str) -> bool {
+    let lower = raw_origin.trim().to_ascii_lowercase();
+    if lower.starts_with("tauri://")
+        || lower == "http://tauri.localhost"
+        || lower == "https://tauri.localhost"
+    {
+        return true;
+    }
+    for prefix in ["http://", "https://"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let authority = rest.split('/').next().unwrap_or("");
+            return is_loopback_host_header(authority);
+        }
+    }
+    false
+}
+
+async fn anti_rebinding_and_bearer_guard(
+    State(shared): State<Arc<DaemonShared>>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let headers: &HeaderMap = req.headers();
+
+    // 1. Strict `Host` whitelist preventing DNS Rebinding (`Host: evil.com` -> 403) (`TS-INT-01`)!
+    let Some(host_val) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return (StatusCode::FORBIDDEN, "missing Host header").into_response();
+    };
+    if !is_loopback_host_header(host_val) {
+        return (
+            StatusCode::FORBIDDEN,
+            "DNS rebinding blocked: non-loopback Host header",
+        )
+            .into_response();
+    }
+
+    // 2. Strict `Origin` validation preventing browser CSRF (`Origin: https://evil.com` -> 403)!
+    if let Some(origin_val) = headers.get(header::ORIGIN) {
+        let Ok(origin_str) = origin_val.to_str() else {
+            return (StatusCode::FORBIDDEN, "malformed Origin header").into_response();
+        };
+        if !is_allowed_origin_header(origin_str) {
+            return (
+                StatusCode::FORBIDDEN,
+                "cross-origin browser request blocked",
+            )
+                .into_response();
+        }
+    }
+
+    // 3. Bearer token verification (`401 Unauthorized` if missing or invalid) (`TS-INT-01`)!
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim);
+
+    let Some(tok) = bearer else {
+        return (StatusCode::UNAUTHORIZED, "missing Bearer token").into_response();
+    };
+
+    let valid_client = tok == shared.client_token;
+    let valid_gui = shared
+        .privileged_gui_token
+        .as_deref()
+        .is_some_and(|gt| gt == tok);
+
+    if !valid_client && !valid_gui {
+        return (StatusCode::UNAUTHORIZED, "invalid Bearer token").into_response();
+    }
+
+    shared.touch_activity();
+    next.run(req).await
+}
+
+async fn http_rpc_handler(
+    State(shared): State<Arc<DaemonShared>>,
+    headers: HeaderMap,
+    Json(req): Json<RpcRequest>,
+) -> impl IntoResponse {
+    let client_name = headers
+        .get("x-jooy-client")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http-rpc")
+        .to_owned();
+    let resp = Box::pin(execute_authorized_command(
+        &shared,
+        ClientRole::Mcp,
+        &client_name,
+        req,
+    ))
+    .await;
+    Json(resp)
+}
+
+async fn http_sse_events_handler(
+    State(shared): State<Arc<DaemonShared>>,
+) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
+    let stream = async_stream_from_broadcast(shared.events.subscribe());
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn async_stream_from_broadcast(
+    rx: tokio::sync::broadcast::Receiver<DaemonEventWire>,
+) -> impl Stream<Item = std::result::Result<SseEvent, Infallible>> {
+    futures_util::stream::unfold(rx, |mut receiver| async move {
+        loop {
+            match receiver.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
+                    let sse = SseEvent::default().event(ev.event_type).data(data);
+                    return Some((Ok(sse), receiver));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+}
+
+// ============================================================================
+// Cross-Platform Local IPC Server (`UDS` / `Windows Named Pipes`)
+// ============================================================================
 
 #[cfg(unix)]
 async fn bind_unix_socket_safely(socket_path_str: &str) -> Result<tokio::net::UnixListener> {
@@ -290,7 +593,7 @@ async fn run_accept_loop(
                 }
             }
             connect_res = current_pipe.connect() => {
-                let next_standby = create_windows_named_pipe(&shared.cfg.ipc_endpoint, false)?;
+                let next_standby = create_windows_named_pipe(&shared.cfg_ipc_endpoint, false)?;
                 let connected_stream = std::mem::replace(&mut current_pipe, standby_pipe);
                 standby_pipe = next_standby;
 
@@ -315,13 +618,19 @@ async fn run_accept_loop(
     Ok(())
 }
 
+struct SessionContext {
+    role: ClientRole,
+    client_name: String,
+    _gui_guard: Option<GuiApproverGuard>,
+}
+
 async fn serve_connection<S>(shared: Arc<DaemonShared>, mut stream: S) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut decoder = JsonlFrameDecoder::new();
     let mut buf = [0u8; 8192];
-    let mut authenticated_role: Option<ClientRole> = None;
+    let mut session: Option<SessionContext> = None;
 
     loop {
         let n = stream.read(&mut buf).await?;
@@ -346,13 +655,58 @@ where
         };
 
         for req in requests {
-            let (resp, should_close) =
-                dispatch_request(&shared, &mut authenticated_role, req).await;
+            if req.method == "events.stream" {
+                // Upgrade this IPC connection into a live unidirectional NDJSON event stream (`TS-E2E-03` / `TS-E2E-04`)!
+                if session.is_none() {
+                    let resp = RpcResponse::err(
+                        req.id,
+                        -32001,
+                        "HANDSHAKE_REQUIRED",
+                        "Complete session.handshake before subscribing to events.stream.",
+                        None,
+                    );
+                    stream
+                        .write_all(&JsonlFrameDecoder::encode_record(&resp)?)
+                        .await?;
+                    return Ok(());
+                }
+                let ack = RpcResponse::ok(req.id, serde_json::json!({ "streaming": true }));
+                stream
+                    .write_all(&JsonlFrameDecoder::encode_record(&ack)?)
+                    .await?;
+                stream.flush().await?;
+
+                let mut ev_rx = shared.events.subscribe();
+                let mut close_probe = [0u8; 64];
+                loop {
+                    tokio::select! {
+                        ev_res = ev_rx.recv() => {
+                            match ev_res {
+                                Ok(ev) => {
+                                    let frame = JsonlFrameDecoder::encode_record(&ev)?;
+                                    if stream.write_all(&frame).await.is_err() || stream.flush().await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                        read_res = stream.read(&mut close_probe) => {
+                            if matches!(read_res, Ok(0) | Err(_)) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+
+            let (resp, should_close) = dispatch_request(&shared, &mut session, req).await;
             let encoded = JsonlFrameDecoder::encode_record(&resp)?;
             stream.write_all(&encoded).await?;
             stream.flush().await?;
             if should_close {
-                // Allow Windows Named Pipe peers to read the rejection JSON frame before `CloseHandle`.
                 #[cfg(windows)]
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 return Ok(());
@@ -390,13 +744,18 @@ fn map_domain_error(req_id: String, err: anyhow::Error) -> RpcResponse {
             | "APP_DIR_NOT_FOUND"
             | "APP_NOT_RUNNING"
             | "APP_ALREADY_EXISTS"
-            | "TARGET_DIR_NOT_EMPTY" => -32004,
+            | "TARGET_DIR_NOT_EMPTY"
+            | "FILE_NOT_FOUND"
+            | "TURN_NOT_FOUND" => -32004,
             "ENV_PREFIX_VIOLATION"
             | "INVALID_APP_NAME"
             | "INVALID_ENV_KEY"
-            | "UNKNOWN_TEMPLATE" => -32602,
-            "VAULT_LOCKED" | "VAULT_DECRYPT_FAILED" => -32005,
-            "SERVICE_READY_TIMEOUT" => -32024,
+            | "UNKNOWN_TEMPLATE"
+            | "INVALID_PACKAGE_SPEC"
+            | "INVALID_EDIT_TARGET"
+            | "EDIT_TARGET_NOT_FOUND" => -32602,
+            "PATH_OUT_OF_BOUNDS" | "VAULT_LOCKED" | "VAULT_DECRYPT_FAILED" => -32005,
+            "SERVICE_READY_TIMEOUT" | "DEPS_ADD_TIMEOUT" => -32024,
             _ => -32010,
         };
         (c, prefix.to_owned())
@@ -427,18 +786,9 @@ fn map_runtime_status(rt: AppRuntimeStatus) -> AppStatusResult {
     }
 }
 
-fn role_actor(role: Option<ClientRole>) -> &'static str {
-    match role {
-        Some(ClientRole::Gui) => "gui",
-        Some(ClientRole::Mcp) => "mcp",
-        Some(ClientRole::PiSession) => "pi",
-        _ => "cli",
-    }
-}
-
 async fn dispatch_request(
     shared: &DaemonShared,
-    authenticated_role: &mut Option<ClientRole>,
+    session: &mut Option<SessionContext>,
     req: RpcRequest,
 ) -> (RpcResponse, bool) {
     if req.method == "session.handshake" {
@@ -449,7 +799,7 @@ async fn dispatch_request(
 
         let granted_role = match params.requested_role {
             ClientRole::Gui => {
-                let Some(expected_gui) = shared.cfg.privileged_gui_token.as_deref() else {
+                let Some(expected_gui) = shared.privileged_gui_token.as_deref() else {
                     return (
                         RpcResponse::err(
                             req.id,
@@ -478,7 +828,6 @@ async fn dispatch_request(
             ClientRole::Cli | ClientRole::Mcp => {
                 let valid_client = params.token == shared.client_token;
                 let valid_gui = shared
-                    .cfg
                     .privileged_gui_token
                     .as_deref()
                     .is_some_and(|gt| gt == params.token);
@@ -530,7 +879,17 @@ async fn dispatch_request(
             );
         }
 
-        *authenticated_role = Some(granted_role);
+        let gui_guard = if granted_role == ClientRole::Gui {
+            Some(shared.consent.register_gui_approver())
+        } else {
+            None
+        };
+        *session = Some(SessionContext {
+            role: granted_role,
+            client_name: params.client_name,
+            _gui_guard: gui_guard,
+        });
+
         let result = HandshakeResult {
             daemon_pid: std::process::id(),
             daemon_protocol: CURRENT_PROTOCOL,
@@ -543,7 +902,7 @@ async fn dispatch_request(
         );
     }
 
-    if authenticated_role.is_none() {
+    let Some(sess) = session.as_ref() else {
         return (
             RpcResponse::err(
                 req.id,
@@ -554,10 +913,15 @@ async fn dispatch_request(
             ),
             true,
         );
-    }
+    };
 
-    let actor = role_actor(*authenticated_role);
-    let resp = Box::pin(handle_authenticated_command(shared, actor, req)).await;
+    let resp = Box::pin(execute_authorized_command(
+        shared,
+        sess.role,
+        &sess.client_name,
+        req,
+    ))
+    .await;
     let should_close = resp
         .result
         .as_ref()
@@ -565,6 +929,158 @@ async fn dispatch_request(
         .and_then(|v| v.as_bool())
         == Some(true);
     (resp, should_close)
+}
+
+async fn execute_authorized_command(
+    shared: &DaemonShared,
+    role: ClientRole,
+    client_name: &str,
+    req: RpcRequest,
+) -> RpcResponse {
+    // Privilege boundary: `consent.respond` and `consent.list` are strictly restricted to `ClientRole::Gui`!
+    if matches!(req.method.as_str(), "consent.respond" | "consent.list") && role != ClientRole::Gui
+    {
+        return RpcResponse::err(
+            req.id,
+            -32003,
+            "GUI_PRIVILEGE_REQUIRED",
+            format!(
+                "Method '{}' requires privileged ClientRole::Gui.",
+                req.method
+            ),
+            None,
+        );
+    }
+
+    let req_profile = req
+        .params
+        .get("profile")
+        .and_then(|v| serde_json::from_value::<EnvProfile>(v.clone()).ok())
+        .unwrap_or(EnvProfile::Sandbox);
+
+    let spec_opt = command_registry()
+        .into_iter()
+        .find(|s| s.name == req.method);
+
+    let risk = spec_opt.as_ref().map(|s| s.risk).unwrap_or(RiskLevel::Read);
+
+    let decision = shared
+        .policy
+        .evaluate(role, client_name, &req.method, risk, req_profile);
+
+    let scrubbed_params = shared.engine.redactor().redact(&req.params.to_string());
+
+    match decision {
+        PolicyDecision::Deny => {
+            let _ = shared.engine.db().record_audit_log(
+                role_str(role),
+                client_name,
+                &req.method,
+                profile_str(req_profile),
+                &scrubbed_params,
+                "denied",
+                None,
+            );
+            return RpcResponse::err(
+                req.id,
+                -32003,
+                "PERMISSION_DENIED",
+                format!(
+                    "Policy denied '{}' for client '{}' ({:?}).",
+                    req.method, client_name, role
+                ),
+                Some(format!(
+                    "Run `jooy policy set --client {client_name} {} allow` if intended.",
+                    req.method
+                )),
+            );
+        }
+        PolicyDecision::Ask => {
+            let approval = shared
+                .consent
+                .request_approval(
+                    role,
+                    client_name,
+                    &req.method,
+                    risk,
+                    req_profile,
+                    scrubbed_params.chars().take(160).collect(),
+                )
+                .await;
+            if let Err(reason) = approval {
+                let _ = shared.engine.db().record_audit_log(
+                    role_str(role),
+                    client_name,
+                    &req.method,
+                    profile_str(req_profile),
+                    &scrubbed_params,
+                    "consent_rejected",
+                    None,
+                );
+                let hint = format!(
+                    "Ask the user to approve in Jooy GUI, or run: jooy policy set --client {client_name} {} allow",
+                    req.method
+                );
+                return RpcResponse::err(
+                    req.id,
+                    -32003,
+                    "PERMISSION_REQUIRED",
+                    format!(
+                        "'{}' requires interactive user approval ({reason:?}).",
+                        req.method
+                    ),
+                    Some(hint),
+                );
+            }
+        }
+        PolicyDecision::Allow => {}
+    }
+
+    let actor = match role {
+        ClientRole::Gui => "gui",
+        ClientRole::Mcp | ClientRole::HttpScoped => client_name,
+        ClientRole::PiSession => "pi",
+        ClientRole::Cli => "cli",
+    };
+
+    let method_name = req.method.clone();
+    let app_id_hint = req
+        .params
+        .get("app_id")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
+
+    let resp = Box::pin(handle_authenticated_command(shared, actor, req)).await;
+
+    if risk != RiskLevel::Read {
+        let outcome = if resp.error.is_none() { "ok" } else { "error" };
+        let commit_sha = resp
+            .result
+            .as_ref()
+            .and_then(|r| {
+                r.get("commit_sha")
+                    .or_else(|| r.get("revert_commit"))
+                    .or_else(|| r.get("head_commit"))
+            })
+            .and_then(|v| v.as_str());
+        let _ = shared.engine.db().record_audit_log(
+            role_str(role),
+            client_name,
+            &method_name,
+            profile_str(req_profile),
+            &scrubbed_params,
+            outcome,
+            commit_sha,
+        );
+        shared.events.emit(
+            "activity.tool_called",
+            app_id_hint,
+            Some(client_name.to_owned()),
+            format!("{method_name} -> {outcome}"),
+        );
+    }
+
+    resp
 }
 
 async fn handle_authenticated_command(
@@ -589,8 +1105,8 @@ async fn handle_authenticated_command(
                 protocol: CURRENT_PROTOCOL,
                 os: std::env::consts::OS.to_owned(),
                 arch: std::env::consts::ARCH.to_owned(),
-                jooy_home: shared.cfg.jooy_home.to_string_lossy().into_owned(),
-                ipc_endpoint: shared.cfg.ipc_endpoint.clone(),
+                jooy_home: shared.cfg_jooy_home.to_string_lossy().into_owned(),
+                ipc_endpoint: shared.cfg_ipc_endpoint.clone(),
                 registered_commands: command_registry().len() as u32,
             };
             RpcResponse::ok(req.id, serde_json::to_value(res).unwrap())
@@ -655,6 +1171,12 @@ async fn handle_authenticated_command(
                 .create_app(&params.name, params.slug.as_deref(), tpl, actor)
             {
                 Ok((rec, _manifest, sha)) => {
+                    shared.events.emit(
+                        "app.created",
+                        Some(rec.id.clone()),
+                        Some(actor.to_owned()),
+                        rec.slug.clone(),
+                    );
                     let res = AppDetailResult {
                         id: rec.id,
                         slug: rec.slug,
@@ -978,6 +1500,267 @@ async fn handle_authenticated_command(
                 Err(err) => map_domain_error(req.id, err),
             }
         }
+        "preview.selection_get" => {
+            let params: AppIdParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            let selection = shared
+                .engine
+                .get_selection(&rec.id)
+                .map(|s| ComponentSelectionWire {
+                    app_id: s.app_id,
+                    file: s.file,
+                    line: s.line,
+                    column: s.column,
+                    tag: s.tag,
+                    snippet: s.snippet,
+                    updated_at_ms: s.updated_at_ms as f64,
+                });
+            RpcResponse::ok(
+                req.id,
+                serde_json::to_value(PreviewSelectionGetResult {
+                    app_id: rec.id,
+                    selection,
+                })
+                .unwrap(),
+            )
+        }
+        "preview.selection_set" => {
+            let params: PreviewSelectionSetParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            let ts = now_ms();
+            let info = ComponentSelectionInfo {
+                app_id: rec.id.clone(),
+                file: params.file.clone(),
+                line: params.line,
+                column: params.column,
+                tag: params.tag.clone(),
+                snippet: params.snippet.clone(),
+                updated_at_ms: ts,
+            };
+            shared.engine.set_selection(info);
+            shared.events.emit(
+                "selection.changed",
+                Some(rec.id.clone()),
+                Some(actor.to_owned()),
+                format!("{}:{}:{}", params.file, params.line, params.column),
+            );
+            RpcResponse::ok(
+                req.id,
+                serde_json::to_value(PreviewSelectionGetResult {
+                    app_id: rec.id.clone(),
+                    selection: Some(ComponentSelectionWire {
+                        app_id: rec.id,
+                        file: params.file,
+                        line: params.line,
+                        column: params.column,
+                        tag: params.tag,
+                        snippet: params.snippet,
+                        updated_at_ms: ts as f64,
+                    }),
+                })
+                .unwrap(),
+            )
+        }
+        "files.list" => {
+            let params: FilesListParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match list_sandboxed_files(Path::new(&rec.path), params.sub_dir.as_deref()) {
+                Ok(entries) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(FilesListResult {
+                        files: entries
+                            .into_iter()
+                            .map(|e| FileEntryWire {
+                                path: e.path,
+                                is_dir: e.is_dir,
+                                size_bytes: e.size_bytes as f64,
+                            })
+                            .collect(),
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "file.read" => {
+            let params: FileReadParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match read_sandboxed_file(Path::new(&rec.path), &params.path) {
+                Ok(content) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(FileReadResult {
+                        path: params.path,
+                        content,
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "code.search" => {
+            let params: CodeSearchParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match search_sandboxed_code(
+                Path::new(&rec.path),
+                &params.query,
+                params.max_results.unwrap_or(50) as usize,
+            ) {
+                Ok(matches) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(CodeSearchResult {
+                        matches: matches
+                            .into_iter()
+                            .map(|m| CodeSearchMatchWire {
+                                file: m.file,
+                                line: m.line,
+                                text: m.text,
+                            })
+                            .collect(),
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "file.write" => {
+            let params: FileWriteParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match write_sandboxed_file(Path::new(&rec.path), &params.path, &params.content) {
+                Ok(()) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(FileWriteResult {
+                        path: params.path,
+                        written: true,
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "file.edit" => {
+            let params: FileEditParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match edit_sandboxed_file(
+                Path::new(&rec.path),
+                &params.path,
+                &params.target,
+                &params.replacement,
+            ) {
+                Ok(replacements) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(FileEditResult {
+                        path: params.path,
+                        replacements,
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "file.rename" => {
+            let params: FileRenameParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match rename_sandboxed_file(Path::new(&rec.path), &params.from_path, &params.to_path) {
+                Ok(()) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(FileRenameResult { renamed: true }).unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "file.delete" => {
+            let params: FileDeleteParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match delete_sandboxed_file(Path::new(&rec.path), &params.path) {
+                Ok(()) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(FileDeleteResult { deleted: true }).unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "deps.add" => {
+            let params: DepsAddParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match add_dependencies_safely(
+                Path::new(&rec.path),
+                &params.packages,
+                params.dev,
+                params.dry_run,
+            )
+            .await
+            {
+                Ok(argv) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(DepsAddResult {
+                        installed: !params.dry_run,
+                        argv,
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
         "versions.list" => {
             let params: VersionsListParams = match parse_params(&req.id, req.params) {
                 Ok(p) => p,
@@ -1012,19 +1795,35 @@ async fn handle_authenticated_command(
                 Ok(p) => p,
                 Err(r) => return r,
             };
+            let resolved_id = shared
+                .engine
+                .resolve_app(&params.app_id)
+                .await
+                .ok()
+                .map(|(r, _)| r.id);
             match shared
                 .engine
                 .checkpoint_app(&params.app_id, &params.message, actor)
                 .await
             {
-                Ok(sha_opt) => RpcResponse::ok(
-                    req.id,
-                    serde_json::to_value(VersionCheckpointResult {
-                        created: sha_opt.is_some(),
-                        commit_sha: sha_opt,
-                    })
-                    .unwrap(),
-                ),
+                Ok(sha_opt) => {
+                    if let Some(ref sha) = sha_opt {
+                        shared.events.emit(
+                            "version.created",
+                            resolved_id,
+                            Some(actor.to_owned()),
+                            sha.clone(),
+                        );
+                    }
+                    RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(VersionCheckpointResult {
+                            created: sha_opt.is_some(),
+                            commit_sha: sha_opt,
+                        })
+                        .unwrap(),
+                    )
+                }
                 Err(err) => map_domain_error(req.id, err),
             }
         }
@@ -1050,23 +1849,161 @@ async fn handle_authenticated_command(
                 Ok(p) => p,
                 Err(r) => return r,
             };
+            let resolved_id = shared
+                .engine
+                .resolve_app(&params.app_id)
+                .await
+                .ok()
+                .map(|(r, _)| r.id);
             match shared
                 .engine
                 .revert_app(&params.app_id, &params.target_rev, actor)
                 .await
             {
-                Ok((outcome, db_restored)) => RpcResponse::ok(
+                Ok((outcome, db_restored)) => {
+                    shared.events.emit(
+                        "version.created",
+                        resolved_id,
+                        Some(actor.to_owned()),
+                        outcome.revert_commit.clone(),
+                    );
+                    RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(VersionRevertResult {
+                            autosave_commit: outcome.autosave_commit,
+                            revert_commit: outcome.revert_commit,
+                            target_commit: outcome.target_commit,
+                            db_restored,
+                        })
+                        .unwrap(),
+                    )
+                }
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "models.list" => RpcResponse::ok(
+            req.id,
+            serde_json::to_value(ModelsListResult {
+                models: shared.agent_host.list_models(),
+            })
+            .unwrap(),
+        ),
+        "chats.list" => {
+            let params: AppIdParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            match shared.engine.resolve_app(&params.app_id).await {
+                Ok((rec, _)) => RpcResponse::ok(
                     req.id,
-                    serde_json::to_value(VersionRevertResult {
-                        autosave_commit: outcome.autosave_commit,
-                        revert_commit: outcome.revert_commit,
-                        target_commit: outcome.target_commit,
-                        db_restored,
+                    serde_json::to_value(ChatsListResult {
+                        chats: shared.agent_host.list_chats(&rec.id),
                     })
                     .unwrap(),
                 ),
                 Err(err) => map_domain_error(req.id, err),
             }
+        }
+        "chat.send" => {
+            let params: ChatSendParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            match shared
+                .agent_host
+                .send_chat(&shared.engine, &shared.events, params)
+                .await
+            {
+                Ok(res) => RpcResponse::ok(req.id, serde_json::to_value(res).unwrap()),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "turn.status" => {
+            let params: TurnIdParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            match shared.agent_host.turn_status(&params.turn_id) {
+                Ok(res) => RpcResponse::ok(req.id, serde_json::to_value(res).unwrap()),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "turn.cancel" => {
+            let params: TurnIdParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            match shared.agent_host.cancel_turn(&params.turn_id) {
+                Ok(cancelled) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(TurnCancelResult {
+                        turn_id: params.turn_id,
+                        cancelled,
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "policy.list" => match shared.policy.list_rules() {
+            Ok(rules) => RpcResponse::ok(
+                req.id,
+                serde_json::to_value(PolicyListResult { rules }).unwrap(),
+            ),
+            Err(err) => map_domain_error(req.id, err),
+        },
+        "policy.set" => {
+            let params: PolicySetParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let risk_hint = command_registry()
+                .into_iter()
+                .find(|s| s.name == params.tool_name)
+                .map(|s| s.risk);
+            match shared.policy.set_rule(
+                params.role.as_deref(),
+                &params.client_name,
+                &params.tool_name,
+                params.profile,
+                params.decision,
+                risk_hint,
+            ) {
+                Ok(effective_decision) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(PolicySetResult {
+                        saved: true,
+                        effective_decision,
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "policy.reset" => match shared.policy.reset_rules() {
+            Ok(removed_rules) => RpcResponse::ok(
+                req.id,
+                serde_json::to_value(PolicyResetResult { removed_rules }).unwrap(),
+            ),
+            Err(err) => map_domain_error(req.id, err),
+        },
+        "consent.list" => RpcResponse::ok(
+            req.id,
+            serde_json::to_value(ConsentListResult {
+                pending: shared.consent.list_pending(),
+            })
+            .unwrap(),
+        ),
+        "consent.respond" => {
+            let params: ConsentRespondParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let resolved = shared.consent.respond(&params.request_id, params.scope);
+            RpcResponse::ok(
+                req.id,
+                serde_json::to_value(ConsentRespondResult { resolved }).unwrap(),
+            )
         }
         "env.schema" => {
             let params: EnvSchemaParams = match parse_params(&req.id, req.params) {
@@ -1124,5 +2061,85 @@ async fn handle_authenticated_command(
             format!("Unknown RPC method: {unknown}"),
             Some("Run `jooy api schema` to inspect available commands.".to_owned()),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ipc(dir: &Path) -> String {
+        #[cfg(unix)]
+        {
+            dir.join("http-sec.sock").to_string_lossy().into_owned()
+        }
+        #[cfg(windows)]
+        {
+            let _ = dir;
+            format!(r"\\.\pipe\jooy-http-sec-{}", std::process::id())
+        }
+    }
+
+    #[tokio::test]
+    async fn ts_int_01_http_blocks_missing_token_bad_origin_and_dns_rebinding_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let daemon = start_daemon(DaemonConfig {
+            jooy_home: tmp.path().join("home"),
+            ipc_endpoint: test_ipc(tmp.path()),
+            workspace_root: tmp.path().join("apps"),
+            idle_timeout: None,
+            privileged_gui_token: None,
+            http_bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            extra_http_router: None,
+        })
+        .await
+        .unwrap();
+
+        let addr = daemon.discovery.http_addr.clone().unwrap();
+        let token = daemon.discovery.client_token.clone();
+        let url = format!("http://{addr}/rpc");
+        let client = reqwest::Client::new();
+        let payload = RpcRequest::new("1", "system.ping", serde_json::json!({}));
+
+        // 1. Missing Bearer token -> 401
+        let r_no_tok = client.post(&url).json(&payload).send().await.unwrap();
+        assert_eq!(r_no_tok.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. DNS Rebinding (`Host: evil.com`) -> 403
+        let r_rebind = client
+            .post(&url)
+            .header(header::HOST, "evil.com")
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_rebind.status(), StatusCode::FORBIDDEN);
+
+        // 3. Cross-site browser CSRF (`Origin: https://evil.com`) -> 403
+        let r_csrf = client
+            .post(&url)
+            .header(header::ORIGIN, "https://evil.com")
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_csrf.status(), StatusCode::FORBIDDEN);
+
+        // 4. Valid loopback Host + valid Bearer token -> 200 OK
+        let r_ok = client
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_ok.status(), StatusCode::OK);
+        let rpc_resp: RpcResponse = r_ok.json().await.unwrap();
+        assert!(rpc_resp.error.is_none());
+
+        daemon.request_shutdown();
+        daemon.wait().await.unwrap();
     }
 }
