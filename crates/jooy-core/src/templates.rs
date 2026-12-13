@@ -122,9 +122,10 @@ fn write_agents_md(app_dir: &Path, app_name: &str, template_id: &str) -> Result<
          Managed by **Jooy** (`template = {template_id}`).\n\n\
          ## Rules for AI Coding Agents\n\
          1. Keep code modular, strictly typed, and free of hardcoded secrets (`sk_live_*`, `sk_test_*`, `whsec_*` must NEVER enter client bundles).\n\
-         2. Respect the `PORT` environment variable injected by Jooy's service runner.\n\
-         3. After modifying UI or API files, run `jooy check` and `jooy logs --level error` (or equivalent MCP tools `problems_check` / `logs_read` / `preview_snapshot`) to verify zero compile/runtime errors before creating a checkpoint.\n\
-         4. For commerce or monetary logic, store amounts in integer minor units (cents) and validate all prices server-side.\n"
+         2. Respect the `PORT` environment variable injected by Jooy's service runner and install packages via `jooy_deps_add` / `deps_add`.\n\
+         3. After modifying UI or API files, run `jooy_problems_check` (`problems_check`) and `jooy_logs_read` (`logs_read`, `level: \"error\"`), then inspect `jooy_preview_snapshot` (`preview_snapshot`) to verify zero compile or runtime errors.\n\
+         4. Cap automatic self-repair retries at **3 attempts** per distinct diagnostic error to avoid infinite edit loops.\n\
+         5. For e-commerce or monetary logic, store all prices in integer minor units (cents), validate line-item totals server-side, verify webhook signatures idempotently, and include `<script type=\"application/ld+json\">` `Product` metadata on product pages.\n"
     );
     std::fs::write(app_dir.join("AGENTS.md"), content)?;
     Ok(())

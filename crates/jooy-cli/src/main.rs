@@ -322,6 +322,14 @@ enum Commands {
         chat_id: Option<String>,
         #[arg(long, default_value_t = true)]
         wait: bool,
+        /// Stream live NDJSON turn delta & tool-call events before printing the final TurnStatusResult.
+        #[arg(long)]
+        stream: bool,
+    },
+    /// Manage built-in `pi` coding agent OAuth / subscription logins (`jooy agent login`).
+    Agent {
+        #[command(subcommand)]
+        action: AgentAction,
     },
     /// Inspect or cancel an agent turn.
     Turn {
@@ -516,6 +524,22 @@ enum DepsAction {
 #[derive(Debug, Subcommand)]
 enum ModelsAction {
     Ls,
+    /// Store a BYOK cloud provider API key in Jooy's SecretStore (`anthropic`, `openai`, `openrouter`, `deepseek`, etc.).
+    SetKey {
+        provider: String,
+        api_key: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentAction {
+    /// Launch interactive `pi` OAuth / subscription login bound to `~/.jooy/pi` (`M3-T05`).
+    Login {
+        provider: Option<String>,
+        /// Print resolved `pi` login command without opening an interactive TUI.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1583,22 +1607,80 @@ async fn execute_m2_command(home: &Path, json_mode: bool, command: Commands) -> 
             }
             Ok(0)
         }
-        Commands::Models {
-            action: ModelsAction::Ls,
+        Commands::Models { action } => match action {
+            ModelsAction::Ls => {
+                let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+                let res: ModelsListResult =
+                    client.call("models.list", &EmptyParams::default()).await?;
+                if json_mode {
+                    println!("{}", serde_json::to_string(&res)?);
+                } else {
+                    for m in res.models {
+                        println!(
+                            "{:<16} {:<30} source={} available={}",
+                            m.provider, m.id, m.source, m.available
+                        );
+                    }
+                }
+                Ok(0)
+            }
+            ModelsAction::SetKey { provider, api_key } => {
+                let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+                let res: serde_json::Value = client
+                    .call(
+                        "models.set_key",
+                        &serde_json::json!({
+                            "provider": provider,
+                            "api_key": api_key,
+                        }),
+                    )
+                    .await?;
+                if json_mode {
+                    println!("{}", serde_json::to_string(&res)?);
+                } else {
+                    println!("Stored API key for provider '{provider}'.");
+                }
+                Ok(0)
+            }
+        },
+        Commands::Agent {
+            action: AgentAction::Login { provider, dry_run },
         } => {
-            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
-            let res: ModelsListResult = client.call("models.list", &EmptyParams::default()).await?;
-            if json_mode {
-                println!("{}", serde_json::to_string(&res)?);
-            } else {
-                for m in res.models {
+            let paths = jooy_agent_host::bootstrap::resolve_pi_runtime_paths(home).await?;
+            let login_cmd = match provider.as_deref() {
+                Some(p) => format!("/login {p}"),
+                None => "/login".to_owned(),
+            };
+            if dry_run {
+                if json_mode {
                     println!(
-                        "{:<16} {:<30} source={} available={}",
-                        m.provider, m.id, m.source, m.available
+                        "{}",
+                        serde_json::json!({
+                            "node_bin": paths.node_bin,
+                            "pi_cli_js": paths.pi_cli_js,
+                            "agent_dir": paths.agent_dir,
+                            "command": login_cmd,
+                        })
+                    );
+                } else {
+                    println!(
+                        "{} {} --agent-dir {} {}",
+                        paths.node_bin.display(),
+                        paths.pi_cli_js.display(),
+                        paths.agent_dir.display(),
+                        login_cmd
                     );
                 }
+                return Ok(0);
             }
-            Ok(0)
+            let status = std::process::Command::new(&paths.node_bin)
+                .arg(&paths.pi_cli_js)
+                .arg("--agent-dir")
+                .arg(&paths.agent_dir)
+                .arg(&login_cmd)
+                .env("PI_CODING_AGENT_DIR", &paths.agent_dir)
+                .status()?;
+            Ok(if status.success() { 0 } else { 1 })
         }
         Commands::Chats { app } => {
             let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
@@ -1622,8 +1704,30 @@ async fn execute_m2_command(home: &Path, json_mode: bool, command: Commands) -> 
             model,
             chat_id,
             wait,
+            stream,
         } => {
-            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let opts = default_client_opts(home);
+            let mut client = DaemonClient::connect_or_spawn(&opts).await?;
+            let stream_watcher = if stream && wait {
+                let ev_client = DaemonClient::connect_existing(&opts).await?;
+                let mut ev_stream = ev_client.into_event_stream().await?;
+                Some(tokio::spawn(async move {
+                    while let Ok(Some(ev)) = ev_stream.next_event().await {
+                        if ev.event_type.starts_with("turn.") {
+                            if json_mode {
+                                if let Ok(s) = serde_json::to_string(&ev) {
+                                    println!("{s}");
+                                }
+                            } else if ev.event_type == "turn.delta" {
+                                print!("{}", ev.detail);
+                            }
+                        }
+                    }
+                }))
+            } else {
+                None
+            };
+
             let res: TurnStatusResult = client
                 .call(
                     "chat.send",
@@ -1638,6 +1742,12 @@ async fn execute_m2_command(home: &Path, json_mode: bool, command: Commands) -> 
                     },
                 )
                 .await?;
+
+            if let Some(watcher) = stream_watcher {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                watcher.abort();
+            }
+
             if json_mode {
                 println!("{}", serde_json::to_string(&res)?);
             } else {

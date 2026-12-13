@@ -1,6 +1,6 @@
 //! Jooy Daemon IPC & loopback HTTP JSON-RPC server, three-tier credential verification,
-//! `PolicyEngine` + `ConsentBroker` enforcement, real-time `DaemonEventBus` (IPC `events.subscribe`
-//! + HTTP `/events` SSE), `FakeAgentHost` (`M2-T08`), and anti-DNS-rebinding HTTP middleware (`M2-T01` / `M2-T02`).
+//! `PolicyEngine` + `ConsentBroker` enforcement, real-time `DaemonEventBus` (IPC `events.stream`
+//! + HTTP `/events` SSE), `jooy_agent_host::AgentHost` (`M3-T08`), and anti-DNS-rebinding HTTP middleware (`M2-T01` / `M2-T02`).
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
-use jooy_agent_host::JsonlFrameDecoder;
+use jooy_agent_host::{AgentConsentBridge, AgentEventSink, AgentHost, JsonlFrameDecoder};
 use jooy_core::db::now_ms;
 use jooy_core::fs_sandbox::{
     add_dependencies_safely, delete_sandboxed_file, edit_sandboxed_file, list_sandboxed_files,
@@ -44,10 +44,10 @@ use jooy_types::{
     PreviewScreenshotParams, PreviewScreenshotResult, PreviewSelectionGetResult,
     PreviewSelectionSetParams, PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult,
     RiskLevel, RpcRequest, RpcResponse, ServiceRuntimeWire, ShutdownResult, SystemInfoResult,
-    TemplateSummary, TemplatesListResult, TurnCancelResult, TurnIdParams, VaultUnlockParams,
-    VaultUnlockResult, VersionCheckpointParams, VersionCheckpointResult, VersionCompatibility,
-    VersionDiffParams, VersionDiffResult, VersionRevertParams, VersionRevertResult,
-    VersionsListParams, VersionsListResult, command_registry,
+    TemplateSummary, TemplatesListResult, TurnIdParams, VaultUnlockParams, VaultUnlockResult,
+    VersionCheckpointParams, VersionCheckpointResult, VersionCompatibility, VersionDiffParams,
+    VersionDiffResult, VersionRevertParams, VersionRevertResult, VersionsListParams,
+    VersionsListResult, command_registry,
 };
 use rand::Rng;
 use serde::de::DeserializeOwned;
@@ -58,10 +58,42 @@ use tokio::sync::watch;
 pub mod mock_agent;
 pub mod policy;
 
-use mock_agent::FakeAgentHost;
 use policy::{
     ConsentBroker, DaemonEventBus, GuiApproverGuard, PolicyEngine, profile_str, role_str,
 };
+
+struct DaemonConsentBridge(ConsentBroker);
+
+#[async_trait::async_trait]
+impl AgentConsentBridge for DaemonConsentBridge {
+    async fn confirm_extension_action(&self, app_id: &str, title: &str, message: &str) -> bool {
+        self.0
+            .request_approval(
+                ClientRole::PiSession,
+                "pi",
+                "pi.shell_confirm",
+                RiskLevel::Destructive,
+                EnvProfile::Sandbox,
+                format!("[{app_id}] {title}: {message}"),
+            )
+            .await
+            .is_ok()
+    }
+}
+
+struct DaemonEventSink(DaemonEventBus);
+
+impl AgentEventSink for DaemonEventSink {
+    fn emit_event(
+        &self,
+        event_type: &str,
+        app_id: Option<String>,
+        client_name: Option<String>,
+        detail: String,
+    ) {
+        self.0.emit(event_type, app_id, client_name, detail);
+    }
+}
 
 pub const DISCOVERY_FILENAME: &str = "daemon.json";
 
@@ -97,6 +129,10 @@ impl DaemonHandle {
         &self.shared.engine
     }
 
+    pub fn agent_host(&self) -> &AgentHost {
+        &self.shared.agent_host
+    }
+
     pub async fn execute_in_process(
         &self,
         role: ClientRole,
@@ -122,7 +158,7 @@ struct DaemonShared {
     policy: PolicyEngine,
     consent: ConsentBroker,
     events: DaemonEventBus,
-    agent_host: FakeAgentHost,
+    agent_host: AgentHost,
     active_connections: AtomicUsize,
     last_activity_ms: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
@@ -205,7 +241,14 @@ where
     let policy = PolicyEngine::new(engine.db().clone());
     let events = DaemonEventBus::new();
     let consent = ConsentBroker::new(policy.clone(), events.clone());
-    let agent_host = FakeAgentHost::new();
+    let agent_host = AgentHost::new(
+        cfg.jooy_home.clone(),
+        cfg.ipc_endpoint.clone(),
+        engine.clone(),
+        Arc::new(DaemonConsentBridge(consent.clone())),
+        Arc::new(DaemonEventSink(events.clone())),
+        Duration::from_secs(600),
+    );
 
     // Forward real-time runner log lines onto `DaemonEventBus` so MCP `jooy://apps/{id}/logs` subscribers wake in < 50ms!
     {
@@ -335,6 +378,7 @@ where
         if let Some(ht) = http_task {
             ht.abort();
         }
+        shared_for_loop.agent_host.shutdown().await;
         shared_for_loop.engine.runner().stop_all().await;
         let _ = std::fs::remove_file(&discovery_path);
         #[cfg(unix)]
@@ -844,6 +888,25 @@ async fn dispatch_request(
                     );
                 }
                 params.requested_role
+            }
+            ClientRole::PiSession => {
+                if shared
+                    .agent_host
+                    .validate_pi_session_token(&params.token)
+                    .is_none()
+                {
+                    return (
+                        RpcResponse::err(
+                            req.id,
+                            -32001,
+                            "UNAUTHORIZED_PI_SESSION",
+                            "Invalid or expired PiSession token.",
+                            None,
+                        ),
+                        true,
+                    );
+                }
+                ClientRole::PiSession
             }
             other => {
                 return (
@@ -1881,25 +1944,22 @@ async fn handle_authenticated_command(
                 Err(err) => map_domain_error(req.id, err),
             }
         }
-        "models.list" => RpcResponse::ok(
-            req.id,
-            serde_json::to_value(ModelsListResult {
-                models: shared.agent_host.list_models(),
-            })
-            .unwrap(),
-        ),
+        "models.list" => match shared.agent_host.list_models().await {
+            Ok(models) => RpcResponse::ok(
+                req.id,
+                serde_json::to_value(ModelsListResult { models }).unwrap(),
+            ),
+            Err(err) => map_domain_error(req.id, err),
+        },
         "chats.list" => {
             let params: AppIdParams = match parse_params(&req.id, req.params) {
                 Ok(p) => p,
                 Err(r) => return r,
             };
-            match shared.engine.resolve_app(&params.app_id).await {
-                Ok((rec, _)) => RpcResponse::ok(
+            match shared.agent_host.list_chats(&params.app_id).await {
+                Ok(chats) => RpcResponse::ok(
                     req.id,
-                    serde_json::to_value(ChatsListResult {
-                        chats: shared.agent_host.list_chats(&rec.id),
-                    })
-                    .unwrap(),
+                    serde_json::to_value(ChatsListResult { chats }).unwrap(),
                 ),
                 Err(err) => map_domain_error(req.id, err),
             }
@@ -1909,11 +1969,7 @@ async fn handle_authenticated_command(
                 Ok(p) => p,
                 Err(r) => return r,
             };
-            match shared
-                .agent_host
-                .send_chat(&shared.engine, &shared.events, params)
-                .await
-            {
+            match shared.agent_host.send_chat(params).await {
                 Ok(res) => RpcResponse::ok(req.id, serde_json::to_value(res).unwrap()),
                 Err(err) => map_domain_error(req.id, err),
             }
@@ -1924,8 +1980,14 @@ async fn handle_authenticated_command(
                 Err(r) => return r,
             };
             match shared.agent_host.turn_status(&params.turn_id) {
-                Ok(res) => RpcResponse::ok(req.id, serde_json::to_value(res).unwrap()),
-                Err(err) => map_domain_error(req.id, err),
+                Some(res) => RpcResponse::ok(req.id, serde_json::to_value(res).unwrap()),
+                None => RpcResponse::err(
+                    req.id,
+                    -32004,
+                    "TURN_NOT_FOUND",
+                    format!("Unknown turn id: {}", params.turn_id),
+                    None,
+                ),
             }
         }
         "turn.cancel" => {
@@ -1933,14 +1995,41 @@ async fn handle_authenticated_command(
                 Ok(p) => p,
                 Err(r) => return r,
             };
-            match shared.agent_host.cancel_turn(&params.turn_id) {
-                Ok(cancelled) => RpcResponse::ok(
+            let res = shared.agent_host.cancel_turn(&params.turn_id).await;
+            RpcResponse::ok(req.id, serde_json::to_value(res).unwrap())
+        }
+        "system.active_commands" => {
+            let commands: Vec<String> = command_registry().into_iter().map(|c| c.name).collect();
+            RpcResponse::ok(req.id, serde_json::json!({ "commands": commands }))
+        }
+        "models.set_key" => {
+            let provider = req
+                .params
+                .get("provider")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let api_key = req
+                .params
+                .get("api_key")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if provider.is_empty() || api_key.is_empty() {
+                return RpcResponse::err(
                     req.id,
-                    serde_json::to_value(TurnCancelResult {
-                        turn_id: params.turn_id,
-                        cancelled,
-                    })
-                    .unwrap(),
+                    -32602,
+                    "INVALID_PARAMS",
+                    "Both `provider` and `api_key` must be non-empty.",
+                    None,
+                );
+            }
+            match shared.agent_host.set_provider_key(&provider, &api_key) {
+                Ok(()) => RpcResponse::ok(
+                    req.id,
+                    serde_json::json!({ "provider": provider, "saved": true }),
                 ),
                 Err(err) => map_domain_error(req.id, err),
             }

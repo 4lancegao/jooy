@@ -370,6 +370,90 @@ fn parse_jooy_trailers(message: &str) -> (Option<String>, Option<String>, Option
     (actor, turn_id, snapshot)
 }
 
+fn parse_revert_target_trailer(message: &str) -> Option<String> {
+    for line in message.lines() {
+        if let Some(v) = line.strip_prefix("Jooy-Revert-Target:") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Returns the full SHA of `HEAD` in `app_dir`, or `Ok(None)` if unborn.
+pub fn head_commit_sha(app_dir: &Path) -> Result<Option<String>> {
+    let repo = Repository::open(app_dir)?;
+    let Ok(head) = repo.head() else {
+        return Ok(None);
+    };
+    let commit = head.peel_to_commit()?;
+    Ok(Some(commit.id().to_string()))
+}
+
+/// Lists changed file paths between `from_rev` and `to_rev` (or `from_rev..workdir` when `to_rev` is `None`).
+pub fn changed_files_between(
+    app_dir: &Path,
+    from_rev: &str,
+    to_rev: Option<&str>,
+) -> Result<Vec<String>> {
+    let repo = Repository::open(app_dir)?;
+    let from_oid = resolve_commit_oid(&repo, from_rev)?;
+    let from_tree = repo.find_commit(from_oid)?.tree()?;
+    let diff = if let Some(to_r) = to_rev {
+        let to_oid = resolve_commit_oid(&repo, to_r)?;
+        let to_tree = repo.find_commit(to_oid)?.tree()?;
+        repo.diff_tree_to_tree(Some(&from_tree), Some(&to_tree), None)?
+    } else {
+        let mut opts = DiffOptions::new();
+        opts.include_untracked(true);
+        repo.diff_tree_to_workdir_with_index(Some(&from_tree), Some(&mut opts))?
+    };
+
+    let mut files = Vec::new();
+    for delta in diff.deltas() {
+        if let Some(p) = delta.new_file().path().or_else(|| delta.old_file().path()) {
+            let s = p.to_string_lossy().replace('\\', "/");
+            if !files.contains(&s) {
+                files.push(s);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Walks backwards from `start_rev` along logical history (`Jooy-Revert-Target` jumps directly to the
+/// reverted-to commit instead of traversing discarded intermediate commits, otherwise `parent(0)`).
+/// Used by `M3-T07` hybrid timeline sync to locate the nearest ancestor `pi` commit (`TS-E2E-05`).
+pub fn logical_lineage_commits(
+    app_dir: &Path,
+    start_rev: &str,
+    max_depth: usize,
+) -> Result<Vec<String>> {
+    let repo = Repository::open(app_dir)?;
+    let mut cur = Some(resolve_commit_oid(&repo, start_rev)?);
+    let mut visited = std::collections::HashSet::new();
+    let mut chain = Vec::new();
+
+    while let Some(oid) = cur {
+        if chain.len() >= max_depth || !visited.insert(oid) {
+            break;
+        }
+        chain.push(oid.to_string());
+        let commit = repo.find_commit(oid)?;
+        if let Some(msg) = commit.message()
+            && let Some(target_rev) = parse_revert_target_trailer(msg)
+            && let Ok(target_oid) = resolve_commit_oid(&repo, &target_rev)
+        {
+            cur = Some(target_oid);
+            continue;
+        }
+        cur = commit.parent_id(0).ok();
+    }
+    Ok(chain)
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;

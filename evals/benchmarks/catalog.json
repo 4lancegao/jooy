@@ -1,0 +1,281 @@
+{
+  "suiteVersion": "1.0.0",
+  "benchmarks": [
+    {
+      "id": "t1-01-pomodoro",
+      "suite": "TS-EVAL-01",
+      "tier": 1,
+      "title": "Pomodoro Focus Timer",
+      "template": "react-vite",
+      "prompt": "Build a clean Pomodoro focus timer with 25-minute work and 5-minute break presets, Start/Pause/Reset buttons, and an accessible countdown heading.",
+      "expectedTexts": ["Start", "Reset"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t1-02-markdown-preview",
+      "suite": "TS-EVAL-01",
+      "tier": 1,
+      "title": "Live Markdown Previewer",
+      "template": "react-vite",
+      "prompt": "Build a split-pane Markdown live previewer supporting headings, bold/italic, code blocks, and a word/character counter.",
+      "expectedTexts": ["Markdown", "Preview"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t1-03-currency-card",
+      "suite": "TS-EVAL-01",
+      "tier": 1,
+      "title": "Currency Converter Card",
+      "template": "react-vite",
+      "prompt": "Build an interactive currency converter card supporting USD, EUR, GBP, and JPY with instant swap button and formatted rate summary.",
+      "expectedTexts": ["USD", "EUR"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t1-04-pricing-page",
+      "suite": "TS-EVAL-01",
+      "tier": 1,
+      "title": "Responsive SaaS Pricing Page",
+      "template": "react-vite",
+      "prompt": "Build a responsive 3-tier pricing page (Starter, Pro, Enterprise) with a Monthly/Annual billing toggle and feature comparison list.",
+      "expectedTexts": ["Starter", "Pro", "Enterprise"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t1-05-palette-studio",
+      "suite": "TS-EVAL-01",
+      "tier": 1,
+      "title": "Accessible Color Palette Generator",
+      "template": "react-vite",
+      "prompt": "Build a 5-swatch color palette generator with lockable swatches, hex copy buttons, and WCAG contrast ratio badges.",
+      "expectedTexts": ["Palette", "Contrast"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t1-06-faq-search",
+      "suite": "TS-EVAL-01",
+      "tier": 1,
+      "title": "Searchable FAQ Accordion",
+      "template": "react-vite",
+      "prompt": "Build a searchable FAQ accordion with category pills, keyboard-accessible expand/collapse panels, and instant keyword filtering.",
+      "expectedTexts": ["FAQ", "Search"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t2-01-kanban-todo",
+      "suite": "TS-EVAL-02",
+      "tier": 2,
+      "title": "Kanban Board with Local Persistence",
+      "template": "react-vite",
+      "prompt": "Build a 3-column Kanban task board (Backlog, In Progress, Done) with card creation, column move controls, priority tags, and localStorage persistence.",
+      "expectedTexts": ["Backlog", "In Progress", "Done"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t2-02-signup-wizard",
+      "suite": "TS-EVAL-02",
+      "tier": 2,
+      "title": "Multi-Step Onboarding Wizard",
+      "template": "react-vite",
+      "prompt": "Build a 3-step registration wizard (Account, Workspace, Review) with inline field validation, progress stepper, and back/next navigation.",
+      "expectedTexts": ["Account", "Next"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t2-03-habit-calendar",
+      "suite": "TS-EVAL-02",
+      "tier": 2,
+      "title": "Habit Streak Calendar",
+      "template": "react-vite",
+      "prompt": "Build a daily habit tracker with a 7-day completion grid, current streak counter, and persistent habit creation/deletion.",
+      "expectedTexts": ["Habit", "Streak"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t2-04-expense-ledger",
+      "suite": "TS-EVAL-02",
+      "tier": 2,
+      "title": "Personal Expense Ledger with JSON Import/Export",
+      "template": "react-vite",
+      "prompt": "Build a personal expense tracker with category totals, integer-cent arithmetic, JSON export download, and JSON import validation.",
+      "expectedTexts": ["Expense", "Export"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t2-05-recipe-vault",
+      "suite": "TS-EVAL-02",
+      "tier": 2,
+      "title": "Multi-View Recipe Book & Favorites",
+      "template": "react-vite",
+      "prompt": "Build a recipe organizer with list and detail views, ingredient serving scaler, prep-time filter, and saved favorites tab.",
+      "expectedTexts": ["Recipes", "Favorites"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t2-06-flashcard-deck",
+      "suite": "TS-EVAL-02",
+      "tier": 2,
+      "title": "Spaced-Practice Flashcard Deck",
+      "template": "react-vite",
+      "prompt": "Build a flashcard study app with deck overview and study views, card flip toggle, Again/Good confidence scoring, and session accuracy summary.",
+      "expectedTexts": ["Deck", "Study"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t2-07-bookmark-hub",
+      "suite": "TS-EVAL-02",
+      "tier": 2,
+      "title": "Tagged Bookmark Manager",
+      "template": "react-vite",
+      "prompt": "Build a developer bookmark manager with tag filtering, URL validation, pinned shortcuts section, and persistent local state.",
+      "expectedTexts": ["Bookmarks", "Tags"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t3-01-sales-analytics",
+      "suite": "TS-EVAL-03",
+      "tier": 3,
+      "title": "Full-Stack Sales Analytics Dashboard",
+      "template": "nextjs",
+      "prompt": "Build a sales analytics dashboard backed by an API route serving seeded regional revenue data, date-range & region filters, sortable table, and SVG revenue bar chart.",
+      "expectedTexts": ["Revenue", "Region"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t3-02-sqlite-blog",
+      "suite": "TS-EVAL-03",
+      "tier": 3,
+      "title": "Full-Stack Blog & Admin Post Editor",
+      "template": "nextjs",
+      "prompt": "Build a full-stack blog with seeded articles, public reader view, and `/admin` post editor persisting new posts via REST API.",
+      "expectedTexts": ["Articles"],
+      "routes": ["/", "/admin"]
+    },
+    {
+      "id": "t3-03-ticket-desk",
+      "suite": "TS-EVAL-03",
+      "tier": 3,
+      "title": "Customer Support Ticket Desk",
+      "template": "nextjs",
+      "prompt": "Build a support ticket management system with API-backed ticket creation, status workflow (Open, Pending, Resolved), and SLA priority filter.",
+      "expectedTexts": ["Tickets", "Open"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t3-04-inventory-alerts",
+      "suite": "TS-EVAL-03",
+      "tier": 3,
+      "title": "Warehouse Inventory & Low-Stock Alerts",
+      "template": "nextjs",
+      "prompt": "Build an inventory control dashboard with API-seeded SKUs, stock adjustment actions, reorder threshold badges, and low-stock filter.",
+      "expectedTexts": ["Inventory", "Stock"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t3-05-live-polls",
+      "suite": "TS-EVAL-03",
+      "tier": 3,
+      "title": "Team Poll & Live Results Board",
+      "template": "nextjs",
+      "prompt": "Build a full-stack polling app with API endpoints to create polls, cast votes, and render horizontal percentage distribution bars.",
+      "expectedTexts": ["Poll", "Vote"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t3-06-uptime-monitor",
+      "suite": "TS-EVAL-03",
+      "tier": 3,
+      "title": "Service Latency & Uptime Status Page",
+      "template": "nextjs",
+      "prompt": "Build a system status dashboard backed by a metrics API showing service health badges, p95 latency sparklines, and incident history.",
+      "expectedTexts": ["Status", "Latency"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t3-07-feedback-triage",
+      "suite": "TS-EVAL-03",
+      "tier": 3,
+      "title": "Product Feedback & Upvote Board",
+      "template": "nextjs",
+      "prompt": "Build a customer roadmap feedback board with API-persisted feature requests, upvote counter, status roadmap columns, and search.",
+      "expectedTexts": ["Feedback", "Roadmap"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t4-01-apparel-storefront-20sku",
+      "suite": "TS-EVAL-04",
+      "tier": 4,
+      "title": "20-SKU Apparel Storefront with Variant Matrix & JSON-LD",
+      "template": "nextjs",
+      "ecommerceChecks": {
+        "requireJsonLdProduct": true,
+        "requireIntegerCents": true,
+        "requireZeroBundleSecrets": true
+      },
+      "prompt": "Build an independent apparel storefront seeded with 20 SKUs, size/color variant inventory matrix, slide-over cart drawer using integer-cent prices, and valid `<script type=\"application/ld+json\">` `Product` schema.",
+      "expectedTexts": ["Cart", "Checkout"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t4-02-digital-store-stripe-webhook",
+      "suite": "TS-EVAL-04",
+      "tier": 4,
+      "title": "Digital Goods Storefront + Signed Webhook Order Fulfillment",
+      "template": "nextjs",
+      "ecommerceChecks": {
+        "requireJsonLdProduct": true,
+        "requireIntegerCents": true,
+        "requireZeroBundleSecrets": true,
+        "requireWebhookPaidTransition": true
+      },
+      "prompt": "Build a digital goods store with server-validated integer-cent checkout creating `Pending` orders, an idempotent HMAC-verified `/api/webhooks/stripe` endpoint transitioning orders to `Paid`, zero client secret leaks, and JSON-LD `Product` markup.",
+      "expectedTexts": ["Catalog", "Order"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t4-03-buyer-and-merchant-admin",
+      "suite": "TS-EVAL-04",
+      "tier": 4,
+      "title": "Buyer Storefront + Merchant Order Fulfillment Admin",
+      "template": "nextjs",
+      "ecommerceChecks": {
+        "requireJsonLdProduct": true,
+        "requireIntegerCents": true,
+        "requireZeroBundleSecrets": true
+      },
+      "prompt": "Build a unified e-commerce app with a buyer storefront at `/` (JSON-LD `Product` schema + cart checkout) and a merchant order fulfillment dashboard at `/admin` allowing status updates (`Paid` -> `Shipped`).",
+      "expectedTexts": ["Store", "Orders"],
+      "routes": ["/", "/admin"]
+    },
+    {
+      "id": "t4-04-multicurrency-and-coupons",
+      "suite": "TS-EVAL-04",
+      "tier": 4,
+      "title": "Multi-Currency Integer-Cent Pricing & Coupon Engine",
+      "template": "nextjs",
+      "ecommerceChecks": {
+        "requireJsonLdProduct": true,
+        "requireIntegerCents": true,
+        "requireZeroBundleSecrets": true
+      },
+      "prompt": "Build a storefront supporting USD/EUR/GBP currency switching and percentage/fixed coupon codes (`SAVE20`) calculated strictly in integer minor units (cents) on the server with zero floating-point rounding drift and JSON-LD `Product` markup.",
+      "expectedTexts": ["Coupon", "Total"],
+      "routes": ["/"]
+    },
+    {
+      "id": "t4-05-flash-sale-inventory-lock",
+      "suite": "TS-EVAL-04",
+      "tier": 4,
+      "title": "Flash-Sale Countdown & Atomic Inventory Reservation",
+      "template": "nextjs",
+      "ecommerceChecks": {
+        "requireJsonLdProduct": true,
+        "requireIntegerCents": true,
+        "requireZeroBundleSecrets": true
+      },
+      "prompt": "Add a Limited Flash Sale module with live countdown timer, server-enforced stock reservation lock preventing overselling below 0 inventory, integer-cent totals, and JSON-LD `Product` schema.",
+      "expectedTexts": ["Flash Sale", "Stock"],
+      "routes": ["/"]
+    }
+  ]
+}

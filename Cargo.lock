@@ -2438,10 +2438,20 @@ name = "jooy-agent-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "axum",
  "bytes",
+ "jooy-core",
+ "jooy-runtime",
+ "jooy-types",
  "proptest",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2449,6 +2459,7 @@ name = "jooy-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "futures-util",
  "http",
@@ -2470,8 +2481,10 @@ name = "jooy-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "clap",
+ "jooy-agent-host",
  "jooy-api",
  "jooy-client",
  "jooy-mcp",

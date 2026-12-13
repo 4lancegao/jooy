@@ -1,0 +1,12 @@
+{
+  "name": "@jooy/evals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node ./runner.mjs --validate",
+    "typecheck": "node --check ./runner.mjs",
+    "test": "node ./runner.mjs --validate",
+    "eval": "node ./runner.mjs"
+  }
+}

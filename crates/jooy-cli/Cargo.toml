@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+jooy-agent-host.workspace = true
 jooy-api.workspace = true
 jooy-client.workspace = true
 jooy-mcp.workspace = true
@@ -29,6 +30,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 base64.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }

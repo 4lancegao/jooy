@@ -280,6 +280,18 @@ impl CoreEngine {
         message: &str,
         actor: &str,
     ) -> Result<Option<String>> {
+        self.checkpoint_app_with_metadata(id_or_slug, message, actor, None, None)
+            .await
+    }
+
+    pub async fn checkpoint_app_with_metadata(
+        &self,
+        id_or_slug: &str,
+        message: &str,
+        actor: &str,
+        turn_id: Option<&str>,
+        pi_entry_id: Option<&str>,
+    ) -> Result<Option<String>> {
         let (rec, _) = self.apps.get_app(id_or_slug)?;
         let app_dir = PathBuf::from(&rec.path);
         let db_provider = SqliteLocalDatabaseProvider::default();
@@ -291,10 +303,10 @@ impl CoreEngine {
             .await?;
         let snap_str = snap.as_ref().map(|s| s.0.as_str());
 
-        let sha_opt = vcs::create_checkpoint(&app_dir, message, actor, None, snap_str)?;
+        let sha_opt = vcs::create_checkpoint(&app_dir, message, actor, turn_id, snap_str)?;
         if let Some(ref sha) = sha_opt {
             self.db
-                .record_version(&rec.id, sha, actor, None, message, snap_str, None)?;
+                .record_version(&rec.id, sha, actor, turn_id, message, snap_str, pi_entry_id)?;
             let _ = vcs::prune_snapshots_lru(&app_dir, 25);
         }
         Ok(sha_opt)

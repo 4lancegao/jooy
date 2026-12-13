@@ -158,10 +158,25 @@ impl Drop for WinJobHandle {
 }
 
 impl ManagedProcessTree {
-    /// Spawns a command inside its own process group (Unix) or `KILL_ON_JOB_CLOSE` Job Object (Windows).
-    pub fn spawn(mut cmd: Command) -> Result<Self> {
+    /// Spawns a command inside its own process group (Unix) or `KILL_ON_JOB_CLOSE` Job Object (Windows)
+    /// with `stdin` redirected from `/dev/null` (`NUL`).
+    pub fn spawn(cmd: Command) -> Result<Self> {
+        Self::spawn_inner(cmd, false)
+    }
+
+    /// Spawns a command inside its own process group / Job Object with `stdin` piped to the caller
+    /// (used by long-lived JSONL RPC subprocesses such as `pi --mode rpc`).
+    pub fn spawn_piped_stdin(cmd: Command) -> Result<Self> {
+        Self::spawn_inner(cmd, true)
+    }
+
+    fn spawn_inner(mut cmd: Command, pipe_stdin: bool) -> Result<Self> {
         disable_std_handle_inheritance();
-        cmd.stdin(Stdio::null());
+        if pipe_stdin {
+            cmd.stdin(Stdio::piped());
+        } else {
+            cmd.stdin(Stdio::null());
+        }
 
         #[cfg(unix)]
         {
@@ -249,6 +264,10 @@ impl ManagedProcessTree {
 
     pub fn id(&self) -> Option<u32> {
         self.child.id()
+    }
+
+    pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
+        self.child.stdin.take()
     }
 
     pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {

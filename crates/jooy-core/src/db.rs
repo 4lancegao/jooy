@@ -129,6 +129,15 @@ pub struct PolicyRuleRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatRecord {
+    pub id: String,
+    pub app_id: String,
+    pub title: Option<String>,
+    pub pi_session_file: Option<String>,
+    pub created_at_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct CoreDb {
     db_path: PathBuf,
@@ -414,6 +423,154 @@ impl CoreDb {
         let guard = self.conn.lock().unwrap();
         let removed = guard.execute("DELETE FROM policy_rules", [])?;
         Ok(removed)
+    }
+
+    pub fn find_version_by_commit(
+        &self,
+        app_id: &str,
+        commit_hash: &str,
+    ) -> Result<Option<VersionRecord>> {
+        let guard = self.conn.lock().unwrap();
+        guard
+            .query_row(
+                "SELECT id, app_id, commit_hash, actor, turn_id, message, state_snapshot_ref, pi_entry_id, created_at_ms
+                 FROM versions
+                 WHERE app_id = ?1 AND commit_hash = ?2
+                 ORDER BY id DESC LIMIT 1",
+                params![app_id, commit_hash],
+                |row| {
+                    Ok(VersionRecord {
+                        id: row.get(0)?,
+                        app_id: row.get(1)?,
+                        commit_hash: row.get(2)?,
+                        actor: row.get(3)?,
+                        turn_id: row.get(4)?,
+                        message: row.get(5)?,
+                        state_snapshot_ref: row.get(6)?,
+                        pi_entry_id: row.get(7)?,
+                        created_at_ms: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn upsert_chat(
+        &self,
+        id: &str,
+        app_id: &str,
+        title: Option<&str>,
+        pi_session_file: Option<&str>,
+    ) -> Result<()> {
+        let guard = self.conn.lock().unwrap();
+        guard.execute(
+            "INSERT INTO chats (id, app_id, title, pi_session_file, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+               title = COALESCE(excluded.title, chats.title),
+               pi_session_file = COALESCE(excluded.pi_session_file, chats.pi_session_file)",
+            params![id, app_id, title, pi_session_file, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_chat(&self, chat_id: &str) -> Result<Option<ChatRecord>> {
+        let guard = self.conn.lock().unwrap();
+        guard
+            .query_row(
+                "SELECT id, app_id, title, pi_session_file, created_at_ms FROM chats WHERE id = ?1",
+                params![chat_id],
+                |row| {
+                    Ok(ChatRecord {
+                        id: row.get(0)?,
+                        app_id: row.get(1)?,
+                        title: row.get(2)?,
+                        pi_session_file: row.get(3)?,
+                        created_at_ms: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_chats(&self, app_id: &str) -> Result<Vec<ChatRecord>> {
+        let guard = self.conn.lock().unwrap();
+        let mut stmt = guard.prepare(
+            "SELECT id, app_id, title, pi_session_file, created_at_ms
+             FROM chats WHERE app_id = ?1 ORDER BY created_at_ms DESC",
+        )?;
+        let rows = stmt.query_map(params![app_id], |row| {
+            Ok(ChatRecord {
+                id: row.get(0)?,
+                app_id: row.get(1)?,
+                title: row.get(2)?,
+                pi_session_file: row.get(3)?,
+                created_at_ms: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn(
+        &self,
+        id: &str,
+        chat_id: &str,
+        app_id: &str,
+        mode: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+        status: &str,
+        commit_hash: Option<&str>,
+        tokens_used: Option<i64>,
+    ) -> Result<()> {
+        let guard = self.conn.lock().unwrap();
+        guard.execute(
+            "INSERT OR REPLACE INTO turns (id, chat_id, app_id, mode, provider, model, status, commit_hash, tokens_used, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                chat_id,
+                app_id,
+                mode,
+                provider,
+                model,
+                status,
+                commit_hash,
+                tokens_used,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_setting(&self, key: &str, value_json: &str) -> Result<()> {
+        let guard = self.conn.lock().unwrap();
+        guard.execute(
+            "INSERT INTO settings (key, value_json, updated_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+            params![key, value_json, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let guard = self.conn.lock().unwrap();
+        guard
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(Into::into)
     }
 }
 

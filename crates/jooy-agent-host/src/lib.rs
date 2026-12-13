@@ -10,6 +10,15 @@ use bytes::{Buf, BytesMut};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub mod bootstrap;
+pub mod host;
+pub mod models;
+pub mod rpc_pool;
+pub mod sandbox;
+
+pub use host::AgentHost;
+pub use rpc_pool::{AgentConsentBridge, AgentEventSink};
+
 /// Incremental byte-level LF JSONL decoder safe against arbitrary pipe chunking and `U+2028`/`U+2029`.
 #[derive(Debug, Default)]
 pub struct JsonlFrameDecoder {

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node --eval \"console.log('@jooy/pi-runtime pinned')\"",
+    "deploy:bundle": "node ./scripts/deploy-pi-runtime.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node ./scripts/verify-pi-rpc.mjs"
   },
