@@ -30,8 +30,10 @@ static NEXT_PORT_HINT: OnceLock<AtomicU16> = OnceLock::new();
 
 fn next_port_counter() -> &'static AtomicU16 {
     NEXT_PORT_HINT.get_or_init(|| {
-        let salt = ((std::process::id() as u64).wrapping_mul(251) % 30_000) as u16;
-        AtomicU16::new(25_000 + salt)
+        // Stay strictly inside `14_000..30_000`, below OS ephemeral outbound client ranges
+        // (`32768..60999` on Linux, `49152..65535` on macOS & Windows) to eliminate TOCTOU port races.
+        let salt = ((std::process::id() as u64).wrapping_mul(251) % 16_000) as u16;
+        AtomicU16::new(14_000 + salt)
     })
 }
 
@@ -733,10 +735,11 @@ fn prepend_dir_to_path(dir: &Path) -> std::ffi::OsString {
 
 fn allocate_free_loopback_port() -> Result<u16> {
     let counter = next_port_counter();
-    for _ in 0..200 {
+    for _ in 0..400 {
         let candidate = counter.fetch_add(1, Ordering::Relaxed);
-        if candidate > 60_000 {
-            counter.store(25_000, Ordering::Relaxed);
+        if !(14_000..=30_500).contains(&candidate) {
+            counter.store(14_000, Ordering::Relaxed);
+            continue;
         }
         if let Ok(listener) = StdTcpListener::bind(("127.0.0.1", candidate)) {
             let port = listener.local_addr()?.port();

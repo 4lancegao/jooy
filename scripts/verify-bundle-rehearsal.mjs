@@ -167,13 +167,18 @@ function main() {
     if (preCheck.status === 0) {
       report.signatureVerified = true;
     } else {
-      // 2. Perform native Win32 Authenticode rehearsal (`openssl` + `certutil.exe` + `signtool.exe`)
+      // 2. Perform native Win32 Authenticode rehearsal (`openssl` 2-cert RFC-5280 PKI + `certutil.exe` + `signtool.exe`)
       const openSslExe = findWindowsOpenSsl();
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jooy-sign-rehearsal-"));
-      const keyPath = path.join(tmpDir, "key.pem");
-      const cerPath = path.join(tmpDir, "rehearsal.cer");
+      const caKeyPath = path.join(tmpDir, "ca.key");
+      const caCerPath = path.join(tmpDir, "ca.cer");
+      const leafKeyPath = path.join(tmpDir, "leaf.key");
+      const leafCsrPath = path.join(tmpDir, "leaf.csr");
+      const leafExtPath = path.join(tmpDir, "leaf.ext");
+      const leafCerPath = path.join(tmpDir, "leaf.cer");
       const pfxPath = path.join(tmpDir, "rehearsal.pfx");
-      const subjectCn = "Jooy Release Rehearsal";
+      const caCn = "Jooy Rehearsal Root CA";
+      const leafCn = "Jooy Release Rehearsal";
 
       try {
         runChecked(
@@ -184,20 +189,72 @@ function main() {
             "-newkey",
             "rsa:2048",
             "-keyout",
-            keyPath,
+            caKeyPath,
             "-out",
-            cerPath,
+            caCerPath,
             "-days",
             "2",
             "-nodes",
             "-subj",
-            `/CN=${subjectCn}`,
+            `/CN=${caCn}`,
             "-addext",
-            "keyUsage=digitalSignature",
+            "basicConstraints=critical,CA:TRUE,pathlen:0",
             "-addext",
-            "extendedKeyUsage=codeSigning",
+            "keyUsage=critical,keyCertSign,cRLSign",
           ],
-          "openssl req x509",
+          "openssl req root CA",
+        );
+
+        runChecked(
+          openSslExe,
+          [
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            leafKeyPath,
+            "-out",
+            leafCsrPath,
+            "-nodes",
+            "-subj",
+            `/CN=${leafCn}`,
+          ],
+          "openssl req leaf CSR",
+        );
+
+        fs.writeFileSync(
+          leafExtPath,
+          [
+            "basicConstraints = critical, CA:FALSE",
+            "keyUsage = critical, digitalSignature",
+            "extendedKeyUsage = critical, codeSigning",
+            "subjectKeyIdentifier = hash",
+            "authorityKeyIdentifier = keyid,issuer",
+          ].join("\n"),
+          "utf8",
+        );
+
+        runChecked(
+          openSslExe,
+          [
+            "x509",
+            "-req",
+            "-in",
+            leafCsrPath,
+            "-CA",
+            caCerPath,
+            "-CAkey",
+            caKeyPath,
+            "-CAcreateserial",
+            "-out",
+            leafCerPath,
+            "-days",
+            "2",
+            "-sha256",
+            "-extfile",
+            leafExtPath,
+          ],
+          "openssl x509 sign leaf",
         );
 
         runChecked(
@@ -214,19 +271,21 @@ function main() {
             "-out",
             pfxPath,
             "-inkey",
-            keyPath,
+            leafKeyPath,
             "-in",
-            cerPath,
+            leafCerPath,
+            "-certfile",
+            caCerPath,
             "-passout",
             "pass:jooy-rehearsal-pass",
           ],
           "openssl pkcs12 export",
         );
 
-        runChecked("certutil.exe", ["-f", "-addstore", "Root", cerPath], "certutil addstore Root");
+        runChecked("certutil.exe", ["-f", "-addstore", "Root", caCerPath], "certutil addstore Root");
         runChecked(
           "certutil.exe",
-          ["-f", "-addstore", "TrustedPublisher", cerPath],
+          ["-f", "-addstore", "TrustedPublisher", leafCerPath],
           "certutil addstore TrustedPublisher",
         );
 
@@ -239,8 +298,8 @@ function main() {
         runChecked(signToolExe, ["verify", "/pa", "/v", primaryExe], "signtool verify /pa");
         report.signatureVerified = true;
       } finally {
-        spawnSync("certutil.exe", ["-delstore", "TrustedPublisher", subjectCn]);
-        spawnSync("certutil.exe", ["-delstore", "Root", subjectCn]);
+        spawnSync("certutil.exe", ["-delstore", "TrustedPublisher", leafCn]);
+        spawnSync("certutil.exe", ["-delstore", "Root", caCn]);
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     }
