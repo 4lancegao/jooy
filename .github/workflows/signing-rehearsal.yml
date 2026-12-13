@@ -59,6 +59,8 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: "true"
 
       - name: Install workspace JS/TS dependencies
         run: pnpm install --frozen-lockfile

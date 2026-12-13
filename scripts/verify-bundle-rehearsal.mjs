@@ -3,9 +3,9 @@
  * Verifies Milestone M4 (`M4-T11` / `TS-XPLAT-05`) Tauri v2 Slim Desktop bundles & code-signing rehearsal:
  * 1. Locates built installer/app bundles under `target/release/bundle/`.
  * 2. Enforces the Slim Installer `< 35 MiB` size budget across macOS, Linux, and Windows.
- * 3. Runs platform-native signature rehearsal & verification:
+ * 3. Runs platform-native signature rehearsal & verification (zero PowerShell module dependencies!):
  *    - macOS: `codesign --verify --deep --strict` on `.app` + `.dmg` size check.
- *    - Windows: `signtool.exe sign /fd SHA256` + `signtool.exe verify /pa` + `Get-AuthenticodeSignature == Valid`.
+ *    - Windows: `openssl` + `certutil.exe` + `signtool.exe sign /fd SHA256` + `signtool.exe verify /pa`.
  *    - Linux: `dpkg-deb -c` verification of `.deb` package metadata & bundled `usr/bin/jooy` sidecar.
  */
 
@@ -47,7 +47,35 @@ function findWindowsSignTool() {
       p.toLowerCase().includes("\\x64\\"),
   );
   candidates.sort();
-  return candidates.length > 0 ? candidates[candidates.length - 1] : "";
+  if (candidates.length === 0) {
+    throw new Error(`signtool.exe not found under ${kitsRoot}`);
+  }
+  return candidates[candidates.length - 1];
+}
+
+function findWindowsOpenSsl() {
+  const known = [
+    "C:\\Program Files\\Git\\usr\\bin\\openssl.exe",
+    "C:\\Program Files\\OpenSSL-Win64\\bin\\openssl.exe",
+  ];
+  for (const p of known) {
+    if (fs.existsSync(p)) return p;
+  }
+  return "openssl";
+}
+
+function runChecked(bin, args, label) {
+  const res = spawnSync(bin, args, { encoding: "utf8" });
+  if (res.stdout) process.stdout.write(res.stdout);
+  if (res.stderr) process.stderr.write(res.stderr);
+  if (res.error) {
+    throw new Error(`${label} spawn error: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    throw new Error(
+      `${label} failed (exit ${res.status}): ${(res.stderr || res.stdout || "").trim()}`,
+    );
+  }
 }
 
 function main() {
@@ -131,89 +159,91 @@ function main() {
       installers[0];
 
     const signToolExe = findWindowsSignTool();
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jooy-sign-rehearsal-"));
-    const pfxPath = path.join(tmpDir, "rehearsal.pfx");
-    const cerPath = path.join(tmpDir, "rehearsal.cer");
-    const ps1Path = path.join(tmpDir, "rehearsal.ps1");
 
-    const ps1Source = [
-      "param(",
-      "  [string]$TargetExe,",
-      "  [string]$PfxPath,",
-      "  [string]$CerPath,",
-      "  [string]$SignToolExe",
-      ")",
-      "$ErrorActionPreference = 'Stop'",
-      "$existing = Get-AuthenticodeSignature -FilePath $TargetExe",
-      "if ($existing.Status -eq 'Valid') {",
-      "  Write-Host 'Production Authenticode signature already valid.'",
-      "  exit 0",
-      "}",
-      "$pwd = ConvertTo-SecureString -String 'jooy-rehearsal-pass' -Force -AsPlainText",
-      "$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Jooy Release Rehearsal' -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotBefore (Get-Date).AddMinutes(-15) -NotAfter (Get-Date).AddDays(2) -CertStoreLocation 'Cert:\\LocalMachine\\My'",
-      "try {",
-      "  Export-PfxCertificate -Cert $cert -FilePath $PfxPath -Password $pwd | Out-Null",
-      "  Export-Certificate -Cert $cert -FilePath $CerPath | Out-Null",
-      "  Import-Certificate -FilePath $CerPath -CertStoreLocation 'Cert:\\LocalMachine\\Root' | Out-Null",
-      "  Import-Certificate -FilePath $CerPath -CertStoreLocation 'Cert:\\LocalMachine\\TrustedPublisher' | Out-Null",
-      "  if ($SignToolExe -and (Test-Path $SignToolExe)) {",
-      "    & $SignToolExe sign /fd SHA256 /f $PfxPath /p 'jooy-rehearsal-pass' $TargetExe",
-      "    if ($LASTEXITCODE -ne 0) { throw \"signtool sign exited with $LASTEXITCODE\" }",
-      "    & $SignToolExe verify /pa /v $TargetExe",
-      "    if ($LASTEXITCODE -ne 0) { throw \"signtool verify /pa exited with $LASTEXITCODE\" }",
-      "  } else {",
-      "    $setRes = Set-AuthenticodeSignature -FilePath $TargetExe -Certificate $cert -HashAlgorithm SHA256",
-      "    if ($setRes.Status -ne 'Valid') { throw \"Set-AuthenticodeSignature status: $($setRes.Status) $($setRes.StatusMessage)\" }",
-      "  }",
-      "  $verified = Get-AuthenticodeSignature -FilePath $TargetExe",
-      "  if ($verified.Status -ne 'Valid') {",
-      "    throw \"Expected Valid Authenticode status, got: $($verified.Status) ($($verified.StatusMessage))\"",
-      "  }",
-      "  Write-Host \"Windows Authenticode verified Valid ($($verified.SignerCertificate.Thumbprint))\"",
-      "} finally {",
-      "  $tp = $cert.Thumbprint",
-      "  if ($tp) {",
-      "    try { Remove-Item -Path \"Cert:\\LocalMachine\\TrustedPublisher\\$tp\" -ErrorAction SilentlyContinue } catch {}",
-      "    try { Remove-Item -Path \"Cert:\\LocalMachine\\Root\\$tp\" -ErrorAction SilentlyContinue } catch {}",
-      "    try { Remove-Item -Path \"Cert:\\LocalMachine\\My\\$tp\" -ErrorAction SilentlyContinue } catch {}",
-      "  }",
-      "}",
-    ].join("\r\n");
+    // 1. Check if already signed by a production certificate
+    const preCheck = spawnSync(signToolExe, ["verify", "/pa", primaryExe], {
+      encoding: "utf8",
+    });
+    if (preCheck.status === 0) {
+      report.signatureVerified = true;
+    } else {
+      // 2. Perform native Win32 Authenticode rehearsal (`openssl` + `certutil.exe` + `signtool.exe`)
+      const openSslExe = findWindowsOpenSsl();
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jooy-sign-rehearsal-"));
+      const keyPath = path.join(tmpDir, "key.pem");
+      const cerPath = path.join(tmpDir, "rehearsal.cer");
+      const pfxPath = path.join(tmpDir, "rehearsal.pfx");
+      const subjectCn = "Jooy Release Rehearsal";
 
-    fs.writeFileSync(ps1Path, ps1Source, "utf8");
-
-    try {
-      const res = spawnSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-File",
-          ps1Path,
-          "-TargetExe",
-          primaryExe,
-          "-PfxPath",
-          pfxPath,
-          "-CerPath",
-          cerPath,
-          "-SignToolExe",
-          signToolExe,
-        ],
-        { encoding: "utf8" },
-      );
-      if (res.stdout) process.stdout.write(res.stdout);
-      if (res.stderr) process.stderr.write(res.stderr);
-      if (res.status !== 0) {
-        throw new Error(
-          `Windows signing rehearsal failed (exit ${res.status}): ${(res.stderr || res.stdout || "").trim()}`,
+      try {
+        runChecked(
+          openSslExe,
+          [
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            keyPath,
+            "-out",
+            cerPath,
+            "-days",
+            "2",
+            "-nodes",
+            "-subj",
+            `/CN=${subjectCn}`,
+            "-addext",
+            "keyUsage=digitalSignature",
+            "-addext",
+            "extendedKeyUsage=codeSigning",
+          ],
+          "openssl req x509",
         );
+
+        runChecked(
+          openSslExe,
+          [
+            "pkcs12",
+            "-export",
+            "-keypbe",
+            "AES-256-CBC",
+            "-certpbe",
+            "AES-256-CBC",
+            "-macalg",
+            "SHA256",
+            "-out",
+            pfxPath,
+            "-inkey",
+            keyPath,
+            "-in",
+            cerPath,
+            "-passout",
+            "pass:jooy-rehearsal-pass",
+          ],
+          "openssl pkcs12 export",
+        );
+
+        runChecked("certutil.exe", ["-f", "-addstore", "Root", cerPath], "certutil addstore Root");
+        runChecked(
+          "certutil.exe",
+          ["-f", "-addstore", "TrustedPublisher", cerPath],
+          "certutil addstore TrustedPublisher",
+        );
+
+        runChecked(
+          signToolExe,
+          ["sign", "/fd", "SHA256", "/f", pfxPath, "/p", "jooy-rehearsal-pass", primaryExe],
+          "signtool sign",
+        );
+
+        runChecked(signToolExe, ["verify", "/pa", "/v", primaryExe], "signtool verify /pa");
+        report.signatureVerified = true;
+      } finally {
+        spawnSync("certutil.exe", ["-delstore", "TrustedPublisher", subjectCn]);
+        spawnSync("certutil.exe", ["-delstore", "Root", subjectCn]);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
       }
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-    report.signatureVerified = true;
   } else {
     const linuxPkgs = walkFiles(
       bundleRoot,
