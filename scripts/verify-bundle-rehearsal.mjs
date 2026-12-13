@@ -4,12 +4,12 @@
  * 1. Locates built installer/app bundles under `target/release/bundle/`.
  * 2. Enforces the Slim Installer `< 35 MiB` size budget across macOS, Linux, and Windows.
  * 3. Runs platform-native signature rehearsal & verification:
- *    - macOS: `codesign --verify --deep --strict` on `.app` (auto-applies ad-hoc rehearsal signature if Developer ID secret wasn't supplied) + `.dmg` size check.
- *    - Windows: `signtool.exe sign /fd SHA256` + `signtool.exe verify /pa` + `Get-AuthenticodeSignature == Valid` rehearsal.
- *    - Linux: `dpkg-deb -I` & `dpkg-deb -c` verification of `.deb` package metadata & bundled `usr/bin/jooy` sidecar.
+ *    - macOS: `codesign --verify --deep --strict` on `.app` + `.dmg` size check.
+ *    - Windows: `signtool.exe sign /fd SHA256` + `signtool.exe verify /pa` + `Get-AuthenticodeSignature == Valid`.
+ *    - Linux: `dpkg-deb -c` verification of `.deb` package metadata & bundled `usr/bin/jooy` sidecar.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +35,19 @@ function walkFiles(dir, predicate, results = []) {
     }
   }
   return results;
+}
+
+function findWindowsSignTool() {
+  const kitsRoot = "C:\\Program Files (x86)\\Windows Kits\\10\\bin";
+  const candidates = walkFiles(
+    kitsRoot,
+    (p, e) =>
+      e.isFile() &&
+      e.name.toLowerCase() === "signtool.exe" &&
+      p.toLowerCase().includes("\\x64\\"),
+  );
+  candidates.sort();
+  return candidates.length > 0 ? candidates[candidates.length - 1] : "";
 }
 
 function main() {
@@ -117,60 +130,86 @@ function main() {
       installers.find((p) => p.toLowerCase().endsWith(".exe")) ??
       installers[0];
 
+    const signToolExe = findWindowsSignTool();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "jooy-sign-rehearsal-"));
     const pfxPath = path.join(tmpDir, "rehearsal.pfx");
     const cerPath = path.join(tmpDir, "rehearsal.cer");
+    const ps1Path = path.join(tmpDir, "rehearsal.ps1");
 
-    const psScript = `
-      $ErrorActionPreference = 'Stop'
-      $target = '${primaryExe.replace(/'/g, "''")}'
-      $pfx = '${pfxPath.replace(/'/g, "''")}'
-      $cer = '${cerPath.replace(/'/g, "''")}'
+    const ps1Source = [
+      "param(",
+      "  [string]$TargetExe,",
+      "  [string]$PfxPath,",
+      "  [string]$CerPath,",
+      "  [string]$SignToolExe",
+      ")",
+      "$ErrorActionPreference = 'Stop'",
+      "$existing = Get-AuthenticodeSignature -FilePath $TargetExe",
+      "if ($existing.Status -eq 'Valid') {",
+      "  Write-Host 'Production Authenticode signature already valid.'",
+      "  exit 0",
+      "}",
+      "$pwd = ConvertTo-SecureString -String 'jooy-rehearsal-pass' -Force -AsPlainText",
+      "$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Jooy Release Rehearsal' -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotBefore (Get-Date).AddMinutes(-15) -NotAfter (Get-Date).AddDays(2) -CertStoreLocation 'Cert:\\LocalMachine\\My'",
+      "try {",
+      "  Export-PfxCertificate -Cert $cert -FilePath $PfxPath -Password $pwd | Out-Null",
+      "  Export-Certificate -Cert $cert -FilePath $CerPath | Out-Null",
+      "  Import-Certificate -FilePath $CerPath -CertStoreLocation 'Cert:\\LocalMachine\\Root' | Out-Null",
+      "  Import-Certificate -FilePath $CerPath -CertStoreLocation 'Cert:\\LocalMachine\\TrustedPublisher' | Out-Null",
+      "  if ($SignToolExe -and (Test-Path $SignToolExe)) {",
+      "    & $SignToolExe sign /fd SHA256 /f $PfxPath /p 'jooy-rehearsal-pass' $TargetExe",
+      "    if ($LASTEXITCODE -ne 0) { throw \"signtool sign exited with $LASTEXITCODE\" }",
+      "    & $SignToolExe verify /pa /v $TargetExe",
+      "    if ($LASTEXITCODE -ne 0) { throw \"signtool verify /pa exited with $LASTEXITCODE\" }",
+      "  } else {",
+      "    $setRes = Set-AuthenticodeSignature -FilePath $TargetExe -Certificate $cert -HashAlgorithm SHA256",
+      "    if ($setRes.Status -ne 'Valid') { throw \"Set-AuthenticodeSignature status: $($setRes.Status) $($setRes.StatusMessage)\" }",
+      "  }",
+      "  $verified = Get-AuthenticodeSignature -FilePath $TargetExe",
+      "  if ($verified.Status -ne 'Valid') {",
+      "    throw \"Expected Valid Authenticode status, got: $($verified.Status) ($($verified.StatusMessage))\"",
+      "  }",
+      "  Write-Host \"Windows Authenticode verified Valid ($($verified.SignerCertificate.Thumbprint))\"",
+      "} finally {",
+      "  $tp = $cert.Thumbprint",
+      "  if ($tp) {",
+      "    try { Remove-Item -Path \"Cert:\\LocalMachine\\TrustedPublisher\\$tp\" -ErrorAction SilentlyContinue } catch {}",
+      "    try { Remove-Item -Path \"Cert:\\LocalMachine\\Root\\$tp\" -ErrorAction SilentlyContinue } catch {}",
+      "    try { Remove-Item -Path \"Cert:\\LocalMachine\\My\\$tp\" -ErrorAction SilentlyContinue } catch {}",
+      "  }",
+      "}",
+    ].join("\r\n");
 
-      $existing = Get-AuthenticodeSignature -FilePath $target
-      if ($existing.Status -eq 'Valid') {
-        Write-Host "Production Authenticode signature already valid."
-        exit 0
-      }
-
-      $signtool = Get-ChildItem -Path 'C:\\Program Files (x86)\\Windows Kits\\10\\bin' -Recurse -Filter 'signtool.exe' -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match '\\\\x64\\\\signtool\\.exe$' } |
-        Sort-Object FullName -Descending |
-        Select-Object -First 1
-
-      $pwd = ConvertTo-SecureString -String 'jooy-rehearsal-pass' -Force -AsPlainText
-      $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Jooy Release Rehearsal' -KeyExportPolicy Exportable -CertStoreLocation 'Cert:\\LocalMachine\\My'
-      try {
-        Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pwd | Out-Null
-        Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-        Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\\LocalMachine\\Root' | Out-Null
-
-        if ($null -ne $signtool) {
-          & $signtool.FullName sign /fd SHA256 /f $pfx /p 'jooy-rehearsal-pass' $target
-          if ($LASTEXITCODE -ne 0) { throw "signtool sign exited with $LASTEXITCODE" }
-          & $signtool.FullName verify /pa /v $target
-          if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa exited with $LASTEXITCODE" }
-        } else {
-          Set-AuthenticodeSignature -FilePath $target -Certificate $cert -HashAlgorithm SHA256 | Out-Null
-        }
-
-        $verified = Get-AuthenticodeSignature -FilePath $target
-        if ($verified.Status -ne 'Valid') {
-          throw "Expected Valid Authenticode status after rehearsal signing, got: $($verified.Status) ($($verified.StatusMessage))"
-        }
-        Write-Host "Windows Authenticode signature verified Valid ($($verified.SignerCertificate.Thumbprint))"
-      } finally {
-        Get-ChildItem 'Cert:\\LocalMachine\\Root' | Where-Object { $_.Thumbprint -eq $cert.Thumbprint } | Remove-Item -Force -ErrorAction SilentlyContinue
-        Get-ChildItem 'Cert:\\LocalMachine\\My' | Where-Object { $_.Thumbprint -eq $cert.Thumbprint } | Remove-Item -Force -ErrorAction SilentlyContinue
-      }
-    `;
+    fs.writeFileSync(ps1Path, ps1Source, "utf8");
 
     try {
-      execFileSync(
+      const res = spawnSync(
         "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psScript],
-        { stdio: "inherit" },
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          ps1Path,
+          "-TargetExe",
+          primaryExe,
+          "-PfxPath",
+          pfxPath,
+          "-CerPath",
+          cerPath,
+          "-SignToolExe",
+          signToolExe,
+        ],
+        { encoding: "utf8" },
       );
+      if (res.stdout) process.stdout.write(res.stdout);
+      if (res.stderr) process.stderr.write(res.stderr);
+      if (res.status !== 0) {
+        throw new Error(
+          `Windows signing rehearsal failed (exit ${res.status}): ${(res.stderr || res.stdout || "").trim()}`,
+        );
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -198,7 +237,6 @@ function main() {
       });
       if (pkg.endsWith(".deb")) {
         const contents = execFileSync("dpkg-deb", ["-c", pkg], { encoding: "utf8" });
-        // `tauri-bundler` writes tar entries as `usr/bin/jooy` (without leading slash)
         if (!/(?:^|[\s/.])usr\/bin\/jooy(?:\s|$)/m.test(contents)) {
           throw new Error(`.deb package ${pkg} missing usr/bin/jooy sidecar:\n${contents}`);
         }
