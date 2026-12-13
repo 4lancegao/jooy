@@ -24,3 +24,9 @@ serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }
 tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+jooy-api.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true

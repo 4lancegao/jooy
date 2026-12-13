@@ -39,15 +39,16 @@ use jooy_types::{
     FileDeleteParams, FileDeleteResult, FileEditParams, FileEditResult, FileEntryWire,
     FileReadParams, FileReadResult, FileRenameParams, FileRenameResult, FileWriteParams,
     FileWriteResult, FilesListParams, FilesListResult, HandshakeParams, HandshakeResult,
-    LogEntryWire, LogsReadParams, LogsReadResult, ModelsListResult, PingParams, PingResult,
-    PolicyDecision, PolicyListResult, PolicyResetResult, PolicySetParams, PolicySetResult,
-    PreviewScreenshotParams, PreviewScreenshotResult, PreviewSelectionGetResult,
-    PreviewSelectionSetParams, PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult,
-    RiskLevel, RpcRequest, RpcResponse, ServiceRuntimeWire, ShutdownResult, SystemInfoResult,
-    TemplateSummary, TemplatesListResult, TurnIdParams, VaultUnlockParams, VaultUnlockResult,
-    VersionCheckpointParams, VersionCheckpointResult, VersionCompatibility, VersionDiffParams,
-    VersionDiffResult, VersionRevertParams, VersionRevertResult, VersionsListParams,
-    VersionsListResult, command_registry,
+    LogEntryWire, LogsReadParams, LogsReadResult, ModelSetKeyParams, ModelSetKeyResult,
+    ModelsListResult, PingParams, PingResult, PolicyDecision, PolicyListResult, PolicyResetResult,
+    PolicySetParams, PolicySetResult, PreviewScreenshotParams, PreviewScreenshotResult,
+    PreviewSelectionGetResult, PreviewSelectionSetParams, PreviewSnapshotParams,
+    PreviewSnapshotResult, ProblemsCheckResult, RiskLevel, RpcRequest, RpcResponse,
+    ServiceRuntimeWire, ShutdownResult, SystemInfoResult, TemplateSummary, TemplatesListResult,
+    TurnIdParams, VaultUnlockParams, VaultUnlockResult, VersionCheckpointParams,
+    VersionCheckpointResult, VersionCompatibility, VersionDiffParams, VersionDiffResult,
+    VersionRevertParams, VersionRevertResult, VersionsListParams, VersionsListResult,
+    command_registry,
 };
 use rand::Rng;
 use serde::de::DeserializeOwned;
@@ -2003,20 +2004,12 @@ async fn handle_authenticated_command(
             RpcResponse::ok(req.id, serde_json::json!({ "commands": commands }))
         }
         "models.set_key" => {
-            let provider = req
-                .params
-                .get("provider")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            let api_key = req
-                .params
-                .get("api_key")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
+            let params: ModelSetKeyParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let provider = params.provider.trim().to_owned();
+            let api_key = params.api_key.trim().to_owned();
             if provider.is_empty() || api_key.is_empty() {
                 return RpcResponse::err(
                     req.id,
@@ -2029,7 +2022,11 @@ async fn handle_authenticated_command(
             match shared.agent_host.set_provider_key(&provider, &api_key) {
                 Ok(()) => RpcResponse::ok(
                     req.id,
-                    serde_json::json!({ "provider": provider, "saved": true }),
+                    serde_json::to_value(ModelSetKeyResult {
+                        provider,
+                        saved: true,
+                    })
+                    .unwrap(),
                 ),
                 Err(err) => map_domain_error(req.id, err),
             }

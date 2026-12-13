@@ -802,6 +802,18 @@ pub struct ModelsListResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ModelSetKeyParams {
+    pub provider: String,
+    pub api_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ModelSetKeyResult {
+    pub provider: String,
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
 pub struct ChatSummaryWire {
     pub id: String,
     pub app_id: String,
@@ -1386,6 +1398,17 @@ pub fn command_registry() -> Vec<CommandSpec> {
             input_schema: schema_value::<ConsentRespondParams>(),
             output_schema: schema_value::<ConsentRespondResult>(),
         },
+        CommandSpec {
+            name: "models.set_key".to_owned(),
+            summary: "Store a BYOK provider API key in Jooy's local SecretStore.".to_owned(),
+            toolset: Toolset::Agent,
+            risk: RiskLevel::Write,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: global BYOK provider keys are configured by the user via GUI or CLI.".to_owned()),
+            cli_subcommand: "models set-key".to_owned(),
+            input_schema: schema_value::<ModelSetKeyParams>(),
+            output_schema: schema_value::<ModelSetKeyResult>(),
+        },
     ]
 }
 
@@ -1517,6 +1540,8 @@ pub fn export_typescript_bindings() -> Result<String, String> {
         .register::<ChatMode>()
         .register::<ModelInfoWire>()
         .register::<ModelsListResult>()
+        .register::<ModelSetKeyParams>()
+        .register::<ModelSetKeyResult>()
         .register::<ChatSummaryWire>()
         .register::<ChatsListResult>()
         .register::<ChatSendParams>()

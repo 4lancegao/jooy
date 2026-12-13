@@ -464,6 +464,225 @@ pub fn run_pty_smoke_command(program: &str, args: &[&str]) -> Result<String> {
     Ok(output)
 }
 
+/// Out-of-band privileged GUI token file name (`0600`, NEVER embedded inside `daemon.json`).
+pub const GUI_HOST_TOKEN_FILENAME: &str = "gui.host.token";
+
+/// Resolves or atomically initializes the Tier-1 privileged GUI host token (`M4-T01` / `TS-GUI-01`).
+///
+/// - Honors explicit `JOOY_PRIVILEGED_GUI_TOKEN` environment variable if set.
+/// - Otherwise reads or atomically creates `<jooy_home>/gui.host.token` (`0600` on Unix) so a
+///   detached `jooy daemon` survives GUI window closes and accepts instant `ClientRole::Gui`
+///   reconnections while ordinary CLI/MCP clients reading `daemon.json` remain Tier-2 restricted.
+pub fn ensure_or_load_privileged_gui_token(jooy_home: &Path) -> Result<String> {
+    if let Ok(explicit) = std::env::var("JOOY_PRIVILEGED_GUI_TOKEN")
+        && !explicit.trim().is_empty()
+    {
+        return Ok(explicit.trim().to_owned());
+    }
+    ensure_private_dir(jooy_home)?;
+    let token_path = jooy_home.join(GUI_HOST_TOKEN_FILENAME);
+    if let Ok(existing) = std::fs::read_to_string(&token_path) {
+        let trimmed = existing.trim();
+        if trimmed.len() >= 32 {
+            return Ok(trimmed.to_owned());
+        }
+    }
+
+    use rand::Rng;
+    let bytes: [u8; 24] = rand::rng().random();
+    let token = hex::encode(bytes);
+    let tmp_path = jooy_home.join(format!(".gui.host.token.{}.tmp", std::process::id()));
+    std::fs::write(&tmp_path, &token).with_context(|| format!("write {}", tmp_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    match std::fs::rename(&tmp_path, &token_path) {
+        Ok(()) => Ok(token),
+        Err(_) if token_path.is_file() => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Ok(std::fs::read_to_string(&token_path)?.trim().to_owned())
+        }
+        Err(err) => Err(err).with_context(|| format!("persist {}", token_path.display())),
+    }
+}
+
+/// Long-lived interactive cross-platform PTY session (Unix PTY + Windows ConPTY)
+/// for Jooy Studio's built-in terminal drawer (`M4-T09` / `TS-XPLAT-03`).
+pub struct InteractivePtySession {
+    master: std::sync::Mutex<Box<dyn portable_pty::MasterPty + Send>>,
+    writer: std::sync::Mutex<Box<dyn Write + Send>>,
+    child: std::sync::Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+}
+
+impl InteractivePtySession {
+    pub fn spawn_default_shell<F>(
+        cwd: Option<&Path>,
+        cols: u16,
+        rows: u16,
+        on_output: F,
+    ) -> Result<Self>
+    where
+        F: Fn(String) + Send + 'static,
+    {
+        #[cfg(unix)]
+        let (program, args): (String, Vec<String>) = {
+            let shell = std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.trim().is_empty() && Path::new(s).is_file())
+                .unwrap_or_else(|| {
+                    if Path::new("/bin/bash").is_file() {
+                        "/bin/bash".to_owned()
+                    } else {
+                        "/bin/sh".to_owned()
+                    }
+                });
+            (shell, Vec::new())
+        };
+
+        #[cfg(windows)]
+        let (program, args): (String, Vec<String>) =
+            { ("cmd.exe".to_owned(), vec!["/Q".to_owned()]) };
+
+        Self::spawn_program(&program, &args, cwd, cols, rows, on_output)
+    }
+
+    pub fn spawn_program<F>(
+        program: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        cols: u16,
+        rows: u16,
+        on_output: F,
+    ) -> Result<Self>
+    where
+        F: Fn(String) + Send + 'static,
+    {
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: rows.max(8),
+                cols: cols.max(20),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("open interactive PTY")?;
+
+        let mut cmd = CommandBuilder::new(program);
+        for arg in args {
+            cmd.arg(arg);
+        }
+        if let Some(dir) = cwd
+            && dir.is_dir()
+        {
+            cmd.cwd(dir);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .with_context(|| format!("spawn interactive PTY program '{program}'"))?;
+        drop(pair.slave);
+
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut writer = pair.master.take_writer().context("take PTY writer")?;
+        #[cfg(windows)]
+        {
+            let _ = writer.write_all(b"\x1b[1;1R");
+            let _ = writer.flush();
+        }
+        let writer_arc = std::sync::Arc::new(std::sync::Mutex::new(writer));
+        let writer_for_reader = std::sync::Arc::clone(&writer_arc);
+
+        let mut reader = pair.master.try_clone_reader().context("clone PTY reader")?;
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let chunk = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        #[cfg(windows)]
+                        if chunk.contains("\x1b[6n")
+                            && let Ok(mut w) = writer_for_reader.lock()
+                        {
+                            let _ = w.write_all(b"\x1b[1;1R");
+                            let _ = w.flush();
+                        }
+                        #[cfg(not(windows))]
+                        let _ = &writer_for_reader;
+                        on_output(chunk);
+                    }
+                }
+            }
+        });
+
+        // Wrap shared writer cleanly so `write_input` uses the same synchronized handle.
+        struct SharedPtyWriter(std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>>);
+        impl Write for SharedPtyWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .map_err(|_| std::io::Error::other("PTY writer lock poisoned"))?
+                    .write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0
+                    .lock()
+                    .map_err(|_| std::io::Error::other("PTY writer lock poisoned"))?
+                    .flush()
+            }
+        }
+
+        Ok(Self {
+            master: std::sync::Mutex::new(pair.master),
+            writer: std::sync::Mutex::new(Box::new(SharedPtyWriter(writer_arc))),
+            child: std::sync::Mutex::new(child),
+        })
+    }
+
+    pub fn write_input(&self, data: &str) -> Result<()> {
+        let mut w = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("PTY writer poisoned"))?;
+        w.write_all(data.as_bytes()).context("write PTY input")?;
+        w.flush().context("flush PTY input")?;
+        Ok(())
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        let m = self
+            .master
+            .lock()
+            .map_err(|_| anyhow::anyhow!("PTY master poisoned"))?;
+        m.resize(PtySize {
+            rows: rows.max(8),
+            cols: cols.max(20),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .context("resize interactive PTY")?;
+        Ok(())
+    }
+
+    pub fn close(&self) {
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for InteractivePtySession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,5 +751,73 @@ mod tests {
             out.contains("JOOY_PTY_OK"),
             "expected PTY output to contain JOOY_PTY_OK, got: {out:?}"
         );
+    }
+
+    #[test]
+    fn ts_xplat_03_interactive_pty_ansi_resize_cjk_and_ctrl_c() {
+        let out_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let out_clone = std::sync::Arc::clone(&out_buf);
+
+        #[cfg(unix)]
+        let pty = InteractivePtySession::spawn_program("sh", &[], None, 80, 24, move |chunk| {
+            out_clone.lock().unwrap().push_str(&chunk)
+        })
+        .expect("spawn interactive Unix PTY");
+
+        #[cfg(windows)]
+        let pty = InteractivePtySession::spawn_program(
+            "cmd.exe",
+            &["/Q".to_owned()],
+            None,
+            80,
+            24,
+            move |chunk| out_clone.lock().unwrap().push_str(&chunk),
+        )
+        .expect("spawn interactive Windows ConPTY");
+
+        // Dynamic window resize + ANSI color + CJK wide characters + Ctrl+C (\x03) signal
+        pty.resize(132, 42).expect("dynamic PTY resize");
+        #[cfg(unix)]
+        pty.write_input("printf '\\033[32mJOOY_ANSI_你好\\033[0m\\n'\n")
+            .expect("write ANSI + CJK command");
+        #[cfg(windows)]
+        pty.write_input("echo \x1b[32mJOOY_ANSI_你好\x1b[0m\r\n")
+            .expect("write ANSI + CJK command");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if out_buf.lock().unwrap().contains("JOOY_ANSI_你好") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let captured = out_buf.lock().unwrap().clone();
+        assert!(
+            captured.contains("JOOY_ANSI_你好"),
+            "expected interactive PTY output with ANSI + CJK, got: {captured:?}"
+        );
+
+        // Send Ctrl+C (\x03) and ensure session remains alive for a subsequent command!
+        pty.write_input("\x03").expect("send Ctrl+C");
+        #[cfg(unix)]
+        pty.write_input("\nprintf 'AFTER_CTRL_C_OK\\n'\n")
+            .expect("write post-Ctrl+C command");
+        #[cfg(windows)]
+        pty.write_input("\r\necho AFTER_CTRL_C_OK\r\n")
+            .expect("write post-Ctrl+C command");
+
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline2 {
+            if out_buf.lock().unwrap().contains("AFTER_CTRL_C_OK") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(
+            out_buf.lock().unwrap().contains("AFTER_CTRL_C_OK"),
+            "interactive PTY must remain responsive after Ctrl+C, got: {:?}",
+            out_buf.lock().unwrap()
+        );
+        pty.close();
     }
 }

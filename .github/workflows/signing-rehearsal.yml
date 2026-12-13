@@ -1,0 +1,73 @@
+name: Desktop Packaging & Signing Rehearsal
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "feat/m4-*"
+      - "release-rehearsal/**"
+    tags:
+      - "v*-rc*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle-and-sign-rehearsal:
+    name: Slim Bundle & Signing Rehearsal (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            tauri_bundles: "deb"
+          - os: macos-latest
+            tauri_bundles: "app,dmg"
+          - os: windows-latest
+            tauri_bundles: "nsis"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri v2 packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config \
+            build-essential
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: "pnpm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace JS/TS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Stage `jooy` sidecar binary (`bundle.externalBin`)
+        run: node ./scripts/prepare-sidecar.mjs
+
+      - name: Build Tauri v2 Desktop Slim Installer
+        run: pnpm --filter @jooy/desktop tauri build --bundles ${{ matrix.tauri_bundles }} --config src-tauri/tauri.bundle.conf.json
+
+      - name: Verify `< 35 MiB` Slim Bundle budget & OS Code-Signing Rehearsal (`M4-T11` / `TS-XPLAT-05`)
+        run: node ./scripts/verify-bundle-rehearsal.mjs

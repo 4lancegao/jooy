@@ -116,6 +116,7 @@ const HIGH_RISK_SHELL_PATTERNS: RegExp[] = [
 
 const FORBIDDEN_CREDENTIAL_SHELL_PATTERNS: RegExp[] = [
   /daemon\.json/i,
+  /gui\.host\.token/i,
   /vault\.enc/i,
   /\.ssh[\\/]+id_/i,
 ];

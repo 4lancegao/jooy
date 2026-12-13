@@ -31,17 +31,29 @@ pub const CLIENT_LOG_PATH: &str = "/__jooy/log";
 pub const LOCAL_STORAGE_PREFIX: &str = "/__jooy/storage";
 pub const INJECT_TAG: &str = r#"<script src="/__jooy/inject.js" data-jooy-injected="1"></script>"#;
 
-/// Embedded browser telemetry & `data-jooy-loc` component-picker bridge (`M1-T09b`).
-pub const DEFAULT_INJECT_SCRIPT: &str = r#"(function () {
+/// Embedded browser telemetry & `data-jooy-loc` visual component-picker bridge (`M1-T09b` / `M4-T06`).
+pub const DEFAULT_INJECT_SCRIPT: &str = r##"(function () {
   if (window.__JOOY_INJECTED__) return;
   window.__JOOY_INJECTED__ = true;
 
-  function sendLog(level, message) {
+  function notifyParent(payload) {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(payload, "*");
+      }
+    } catch (_) {}
+  }
+
+  function sendLog(level, message, source) {
+    var text = String(message).slice(0, 4000);
+    if (level === "error") {
+      notifyParent({ type: "jooy:runtime:error", message: text, source: source || "console" });
+    }
     try {
       fetch("/__jooy/log", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ level: level, message: String(message).slice(0, 4000) }),
+        body: JSON.stringify({ level: level, message: text }),
         keepalive: true
       }).catch(function () {});
     } catch (_) {}
@@ -57,19 +69,131 @@ pub const DEFAULT_INJECT_SCRIPT: &str = r#"(function () {
         parts.push(String(arguments[i]));
       }
     }
-    sendLog("error", parts.join(" "));
+    sendLog("error", parts.join(" "), "console");
     if (origError) return origError.apply(console, arguments);
   };
 
   window.addEventListener("error", function (ev) {
-    sendLog("error", (ev.message || "Uncaught error") + " at " + (ev.filename || "") + ":" + (ev.lineno || 0));
+    sendLog("error", (ev.message || "Uncaught error") + " at " + (ev.filename || "") + ":" + (ev.lineno || 0), "window.onerror");
   });
 
   window.addEventListener("unhandledrejection", function (ev) {
-    sendLog("error", "UnhandledPromiseRejection: " + String(ev.reason));
+    sendLog("error", "UnhandledPromiseRejection: " + String(ev.reason), "promise");
+  });
+
+  // --- Visual Component Picker & Local SVG Crop Thumbnail (`M4-T06` / `TS-GUI-05`) ---
+  var pickerEnabled = false;
+  var overlayEl = null;
+  var badgeEl = null;
+
+  function parseLoc(raw) {
+    if (!raw) return { file: "index.html", line: 1, column: 1 };
+    var m = /^(.*):(\d+):(\d+)$/.exec(String(raw).trim());
+    if (m) {
+      return {
+        file: m[1].replace(/\\/g, "/"),
+        line: Math.max(1, parseInt(m[2], 10) || 1),
+        column: Math.max(1, parseInt(m[3], 10) || 1)
+      };
+    }
+    return { file: String(raw).replace(/\\/g, "/"), line: 1, column: 1 };
+  }
+
+  function escXml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function buildCropSvg(tagName, loc, snippet, rect, bg, fg) {
+    var safeBg = bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent" ? bg : "#1e293b";
+    var safeFg = fg || "#f8fafc";
+    var label = escXml("<" + tagName + "> " + loc.file + ":" + loc.line);
+    var text = escXml((snippet || tagName).slice(0, 40));
+    var dims = Math.round(rect.width) + "x" + Math.round(rect.height) + "px";
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="84" viewBox="0 0 240 84">' +
+      '<rect width="240" height="84" rx="8" fill="#0f172a" stroke="#6366f1" stroke-width="2"/>' +
+      '<rect x="10" y="10" width="220" height="42" rx="5" fill="' + escXml(safeBg) + '" stroke="#334155"/>' +
+      '<text x="18" y="36" fill="' + escXml(safeFg) + '" font-family="system-ui,sans-serif" font-size="13" font-weight="600">' + text + '</text>' +
+      '<text x="12" y="71" fill="#a5b4fc" font-family="monospace" font-size="10">' + label + '</text>' +
+      '<text x="228" y="71" text-anchor="end" fill="#94a3b8" font-family="monospace" font-size="10">' + dims + '</text>' +
+      '</svg>';
+    return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+  }
+
+  function ensureOverlay() {
+    if (overlayEl) return;
+    overlayEl = document.createElement("div");
+    overlayEl.setAttribute("data-jooy-picker-overlay", "1");
+    overlayEl.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #6366f1;background:rgba(99,102,241,0.12);border-radius:4px;display:none;transition:all 40ms ease-out;";
+    badgeEl = document.createElement("div");
+    badgeEl.style.cssText = "position:absolute;top:-24px;left:-2px;background:#4f46e5;color:#fff;font:600 11px/16px ui-monospace,monospace;padding:2px 6px;border-radius:4px;white-space:nowrap;";
+    overlayEl.appendChild(badgeEl);
+    (document.body || document.documentElement).appendChild(overlayEl);
+  }
+
+  function setPickerMode(on) {
+    pickerEnabled = !!on;
+    if (!pickerEnabled && overlayEl) {
+      overlayEl.style.display = "none";
+    }
+    if (document.body) {
+      document.body.style.cursor = pickerEnabled ? "crosshair" : "";
+    }
+  }
+
+  document.addEventListener("mousemove", function (ev) {
+    if (!pickerEnabled) return;
+    var el = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (!el || el === overlayEl || (overlayEl && overlayEl.contains(el))) return;
+    ensureOverlay();
+    var r = el.getBoundingClientRect();
+    var carrier = el.closest("[data-jooy-loc]");
+    var rawLoc = carrier ? carrier.getAttribute("data-jooy-loc") : null;
+    overlayEl.style.display = "block";
+    overlayEl.style.left = r.left + "px";
+    overlayEl.style.top = Math.max(24, r.top) + "px";
+    overlayEl.style.width = Math.max(4, r.width) + "px";
+    overlayEl.style.height = Math.max(4, r.height) + "px";
+    badgeEl.textContent = "<" + el.tagName.toLowerCase() + ">" + (rawLoc ? " " + rawLoc : "");
+  }, true);
+
+  document.addEventListener("click", function (ev) {
+    if (!pickerEnabled) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    var el = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (!el) return;
+    var carrier = el.closest("[data-jooy-loc]") || el;
+    var rawLoc = carrier.getAttribute("data-jooy-loc");
+    var loc = parseLoc(rawLoc);
+    var r = carrier.getBoundingClientRect();
+    var tagName = carrier.tagName.toLowerCase();
+    var snippet = String(carrier.textContent || "").trim().replace(/\s+/g, " ").slice(0, 120);
+    var cs = window.getComputedStyle ? window.getComputedStyle(carrier) : {};
+    var cropDataUrl = buildCropSvg(tagName, loc, snippet, r, cs.backgroundColor, cs.color);
+    setPickerMode(false);
+    notifyParent({
+      type: "jooy:picker:selected",
+      tag: tagName,
+      file: loc.file,
+      line: loc.line,
+      column: loc.column,
+      snippet: snippet,
+      rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+      cropDataUrl: cropDataUrl
+    });
+  }, true);
+
+  window.addEventListener("message", function (ev) {
+    var msg = ev && ev.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "jooy:picker:set") {
+      setPickerMode(!!msg.enabled);
+    } else if (msg.type === "jooy:navigate" && typeof msg.path === "string") {
+      window.location.href = msg.path;
+    }
   });
 })();
-"#;
+"##;
 
 pub type ClientLogSink = Arc<dyn Fn(String, String) + Send + Sync>;
 

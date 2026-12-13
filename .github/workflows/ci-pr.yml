@@ -82,10 +82,10 @@ jobs:
             exit 1
           fi
 
-      - name: Run Rust unit, property, IPC, process-tree, proxy, screenshot & CLI E2E tests
+      - name: Run Rust unit, property, IPC, process-tree, proxy, screenshot, GUI bridge & CLI E2E tests
         shell: bash
         run: |
-          if ! cargo test -- --nocapture > cargo-test.log 2>&1; then
+          if ! cargo test --workspace -- --nocapture > cargo-test.log 2>&1; then
             cat cargo-test.log
             TAIL_LOG=$(tail -n 30 cargo-test.log | tr '\n' ' ' | tr '\r' ' ')
             echo "::error title=Rust Test Failure::$TAIL_LOG"

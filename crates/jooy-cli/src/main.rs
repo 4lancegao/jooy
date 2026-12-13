@@ -729,7 +729,8 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
             } else {
                 Some(Duration::from_secs(idle_timeout_secs))
             };
-            let privileged_gui_token = std::env::var("JOOY_PRIVILEGED_GUI_TOKEN").ok();
+            let privileged_gui_token =
+                Some(jooy_runtime::ensure_or_load_privileged_gui_token(&home)?);
             let parsed_toolsets = parse_toolsets_arg(toolsets.as_deref())?;
             let enable_http_mcp = http.is_some();
 

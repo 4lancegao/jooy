@@ -358,6 +358,16 @@ export type ModelInfoWire = {
 	available: boolean,
 };
 
+export type ModelSetKeyParams = {
+	provider: string,
+	api_key: string,
+};
+
+export type ModelSetKeyResult = {
+	provider: string,
+	saved: boolean,
+};
+
 export type ModelsListResult = {
 	models: ModelInfoWire[],
 };
