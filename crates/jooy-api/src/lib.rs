@@ -27,28 +27,37 @@ use jooy_core::fs_sandbox::{
 use jooy_core::runner::{AppRuntimeStatus, LogFilter};
 use jooy_core::templates::builtin_templates;
 use jooy_core::{ComponentSelectionInfo, CoreEngine};
+use jooy_integrations::{
+    AppContext, DeploymentProvider, VercelDeploymentProvider,
+    github::{
+        GitHubCreateRepoRequest, connect_git_remote, create_github_repository,
+        create_or_switch_branch, inspect_git_sync_status, pull_app_repo, push_app_repo,
+    },
+};
 use jooy_runtime::ensure_private_dir;
 use jooy_types::{
     AppCreateParams, AppDeleteParams, AppDeleteResult, AppDetailResult, AppIdParams,
     AppImportParams, AppRunParams, AppStatusResult, AppStopResult, AppsListResult,
     CURRENT_PROTOCOL, ChatSendParams, ChatsListResult, ClientRole, CodeSearchMatchWire,
     CodeSearchParams, CodeSearchResult, CommitInfoWire, ComponentSelectionWire, ConsentListResult,
-    ConsentRespondParams, ConsentRespondResult, DaemonDiscovery, DaemonEventWire, DepsAddParams,
-    DepsAddResult, DiagnosticProblemWire, DoctorCheckWire, DoctorParams, DoctorResult, DomNodeWire,
-    EnvProfile, EnvSchemaParams, EnvSchemaResult, EnvSetSecretParams, EnvSetSecretResult,
-    FileDeleteParams, FileDeleteResult, FileEditParams, FileEditResult, FileEntryWire,
-    FileReadParams, FileReadResult, FileRenameParams, FileRenameResult, FileWriteParams,
-    FileWriteResult, FilesListParams, FilesListResult, HandshakeParams, HandshakeResult,
-    LogEntryWire, LogsReadParams, LogsReadResult, ModelSetKeyParams, ModelSetKeyResult,
-    ModelsListResult, PingParams, PingResult, PolicyDecision, PolicyListResult, PolicyResetResult,
-    PolicySetParams, PolicySetResult, PreviewScreenshotParams, PreviewScreenshotResult,
-    PreviewSelectionGetResult, PreviewSelectionSetParams, PreviewSnapshotParams,
-    PreviewSnapshotResult, ProblemsCheckResult, RiskLevel, RpcRequest, RpcResponse,
-    ServiceRuntimeWire, ShutdownResult, SystemInfoResult, TemplateSummary, TemplatesListResult,
-    TurnIdParams, VaultUnlockParams, VaultUnlockResult, VersionCheckpointParams,
-    VersionCheckpointResult, VersionCompatibility, VersionDiffParams, VersionDiffResult,
-    VersionRevertParams, VersionRevertResult, VersionsListParams, VersionsListResult,
-    command_registry,
+    ConsentRespondParams, ConsentRespondResult, DaemonDiscovery, DaemonEventWire, DeployParams,
+    DeployResult, DeployTarget, DepsAddParams, DepsAddResult, DiagnosticProblemWire,
+    DoctorCheckWire, DoctorParams, DoctorResult, DomNodeWire, EnvProfile, EnvSchemaParams,
+    EnvSchemaResult, EnvSetSecretParams, EnvSetSecretResult, FileDeleteParams, FileDeleteResult,
+    FileEditParams, FileEditResult, FileEntryWire, FileReadParams, FileReadResult,
+    FileRenameParams, FileRenameResult, FileWriteParams, FileWriteResult, FilesListParams,
+    FilesListResult, GitBranchParams, GitBranchResult, GitRemoteConnectParams,
+    GitRemoteConnectResult, GitSyncAction, GitSyncParams, GitSyncResult, HandshakeParams,
+    HandshakeResult, LogEntryWire, LogsReadParams, LogsReadResult, ModelSetKeyParams,
+    ModelSetKeyResult, ModelsListResult, PingParams, PingResult, PolicyDecision, PolicyListResult,
+    PolicyResetResult, PolicySetParams, PolicySetResult, PreviewScreenshotParams,
+    PreviewScreenshotResult, PreviewSelectionGetResult, PreviewSelectionSetParams,
+    PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult, RiskLevel, RpcRequest,
+    RpcResponse, ServiceRuntimeWire, ShutdownResult, SystemInfoResult, TemplateSummary,
+    TemplatesListResult, TurnIdParams, VaultUnlockParams, VaultUnlockResult,
+    VersionCheckpointParams, VersionCheckpointResult, VersionCompatibility, VersionDiffParams,
+    VersionDiffResult, VersionRevertParams, VersionRevertResult, VersionsListParams,
+    VersionsListResult, command_registry,
 };
 use rand::Rng;
 use serde::de::DeserializeOwned;
@@ -798,8 +807,12 @@ fn map_domain_error(req_id: String, err: anyhow::Error) -> RpcResponse {
             | "UNKNOWN_TEMPLATE"
             | "INVALID_PACKAGE_SPEC"
             | "INVALID_EDIT_TARGET"
-            | "EDIT_TARGET_NOT_FOUND" => -32602,
+            | "EDIT_TARGET_NOT_FOUND"
+            | "INVALID_REPO_NAME"
+            | "INVALID_REMOTE_URL"
+            | "INVALID_BRANCH_NAME" => -32602,
             "PATH_OUT_OF_BOUNDS" | "VAULT_LOCKED" | "VAULT_DECRYPT_FAILED" => -32005,
+            "BUNDLE_SECRETS_DETECTED" => -32022,
             "SERVICE_READY_TIMEOUT" | "DEPS_ADD_TIMEOUT" => -32024,
             _ => -32010,
         };
@@ -1016,23 +1029,48 @@ async fn execute_authorized_command(
         );
     }
 
-    let req_profile = req
-        .params
-        .get("profile")
-        .and_then(|v| serde_json::from_value::<EnvProfile>(v.clone()).ok())
-        .unwrap_or(EnvProfile::Sandbox);
-
     let spec_opt = command_registry()
         .into_iter()
         .find(|s| s.name == req.method);
 
     let risk = spec_opt.as_ref().map(|s| s.risk).unwrap_or(RiskLevel::Read);
 
+    let req_profile = if risk == RiskLevel::ExternalLive {
+        EnvProfile::Live
+    } else {
+        req.params
+            .get("profile")
+            .and_then(|v| serde_json::from_value::<EnvProfile>(v.clone()).ok())
+            .unwrap_or(EnvProfile::Sandbox)
+    };
+
     let decision = shared
         .policy
         .evaluate(role, client_name, &req.method, risk, req_profile);
 
     let scrubbed_params = shared.engine.redactor().redact(&req.params.to_string());
+
+    // Mandatory pre-deploy `bundle-secrets` gate (`M5-T03` / `TS-E2E-07`):
+    // Never prompt a user or proceed with deployment if source/bundle secret leaks exist!
+    if decision != PolicyDecision::Deny
+        && matches!(req.method.as_str(), "deploy.preview" | "deploy.production")
+        && let Some(app_id) = req.params.get("app_id").and_then(|v| v.as_str())
+        && let Err(err) = shared
+            .engine
+            .enforce_pre_deploy_bundle_secrets(app_id)
+            .await
+    {
+        let _ = shared.engine.db().record_audit_log(
+            role_str(role),
+            client_name,
+            &req.method,
+            profile_str(req_profile),
+            &scrubbed_params,
+            "blocked_bundle_secrets",
+            None,
+        );
+        return map_domain_error(req.id, err);
+    }
 
     match decision {
         PolicyDecision::Deny => {
@@ -2137,6 +2175,354 @@ async fn handle_authenticated_command(
                     req.id,
                     serde_json::to_value(VaultUnlockResult { unlocked: true }).unwrap(),
                 ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "git.remote.connect" => {
+            let params: GitRemoteConnectParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            let remote_name = params
+                .remote_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("origin")
+                .to_owned();
+
+            let (resolved_url, github_html_url) = if let Some(ref repo_name) =
+                params.create_github_repo
+            {
+                let Some(token) = shared
+                    .engine
+                    .resolve_integration_token("github", "GITHUB_TOKEN")
+                else {
+                    return map_domain_error(
+                        req.id,
+                        anyhow::anyhow!(
+                            "GITHUB_TOKEN_MISSING: configure a GitHub token via `jooy models set-key github <PAT>` or `GITHUB_TOKEN`"
+                        ),
+                    );
+                };
+                let created = match create_github_repository(
+                    &token,
+                    &GitHubCreateRepoRequest {
+                        name: repo_name.clone(),
+                        description: Some(format!("{} (managed by Jooy)", rec.name)),
+                        private: params.private,
+                        api_base: params.github_api_base.clone(),
+                    },
+                )
+                .await
+                {
+                    Ok(c) => c,
+                    Err(err) => return map_domain_error(req.id, err),
+                };
+                let url = params
+                    .remote_url
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| created.clone_url.clone());
+                let html = if created.html_url.is_empty() {
+                    None
+                } else {
+                    Some(created.html_url)
+                };
+                (url, html)
+            } else if let Some(ref url) = params.remote_url {
+                (url.clone(), None)
+            } else {
+                return map_domain_error(
+                    req.id,
+                    anyhow::anyhow!(
+                        "INVALID_REMOTE_URL: provide either `remote_url` or `create_github_repo`"
+                    ),
+                );
+            };
+
+            let app_path = PathBuf::from(&rec.path);
+            let rname = remote_name.clone();
+            let rurl = resolved_url.clone();
+            let connect_res =
+                tokio::task::spawn_blocking(move || connect_git_remote(&app_path, &rname, &rurl))
+                    .await;
+            match connect_res {
+                Ok(Ok(final_url)) => {
+                    shared.events.emit(
+                        "git.remote_connected",
+                        Some(rec.id),
+                        Some(actor.to_owned()),
+                        format!("{remote_name} -> {final_url}"),
+                    );
+                    RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(GitRemoteConnectResult {
+                            remote_name,
+                            remote_url: final_url,
+                            github_html_url,
+                        })
+                        .unwrap(),
+                    )
+                }
+                Ok(Err(err)) => map_domain_error(req.id, err),
+                Err(join_err) => map_domain_error(req.id, join_err.into()),
+            }
+        }
+        "git.branch" => {
+            let params: GitBranchParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            let app_path = PathBuf::from(&rec.path);
+            let branch_name = params.branch.clone();
+            let checkout = params.checkout;
+            let res = tokio::task::spawn_blocking(move || {
+                create_or_switch_branch(&app_path, &branch_name, checkout)
+            })
+            .await;
+            match res {
+                Ok(Ok(branch)) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(GitBranchResult {
+                        branch,
+                        checked_out: checkout,
+                    })
+                    .unwrap(),
+                ),
+                Ok(Err(err)) => map_domain_error(req.id, err),
+                Err(join_err) => map_domain_error(req.id, join_err.into()),
+            }
+        }
+        "git.sync" => {
+            let params: GitSyncParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            let remote_name = params
+                .remote_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("origin")
+                .to_owned();
+            let token = shared
+                .engine
+                .resolve_integration_token("github", "GITHUB_TOKEN");
+            let app_path = PathBuf::from(&rec.path);
+            let action = params.action;
+            let branch_override = params.branch.clone();
+            let prefer_sys = params.prefer_system_git;
+
+            let sync_res = tokio::task::spawn_blocking(move || -> Result<GitSyncResult> {
+                match action {
+                    GitSyncAction::Status => {
+                        let st = inspect_git_sync_status(&app_path, &remote_name)?;
+                        Ok(GitSyncResult {
+                            action: "status".to_owned(),
+                            transport_used: "git2".to_owned(),
+                            remote_name: st.remote_name,
+                            remote_url: st.remote_url,
+                            branch: st.current_branch,
+                            dirty: st.dirty,
+                            has_conflicts: st.has_conflicts,
+                            conflict_files: st.conflict_files,
+                            ahead: st.ahead,
+                            behind: st.behind,
+                            local_head: st.local_head,
+                            remote_head: st.remote_head,
+                        })
+                    }
+                    GitSyncAction::Push => {
+                        let outcome = push_app_repo(
+                            &app_path,
+                            &remote_name,
+                            branch_override.as_deref(),
+                            token.as_deref(),
+                            prefer_sys,
+                        )?;
+                        let st = inspect_git_sync_status(&app_path, &remote_name)?;
+                        Ok(GitSyncResult {
+                            action: outcome.action,
+                            transport_used: outcome.transport_used,
+                            remote_name: st.remote_name,
+                            remote_url: Some(outcome.remote_url),
+                            branch: outcome.branch,
+                            dirty: st.dirty,
+                            has_conflicts: st.has_conflicts || !outcome.conflicts.is_empty(),
+                            conflict_files: if !outcome.conflicts.is_empty() {
+                                outcome.conflicts
+                            } else {
+                                st.conflict_files
+                            },
+                            ahead: st.ahead,
+                            behind: st.behind,
+                            local_head: outcome.local_head,
+                            remote_head: outcome.remote_head,
+                        })
+                    }
+                    GitSyncAction::Pull => {
+                        if jooy_core::vcs::is_worktree_dirty(&app_path).unwrap_or(false) {
+                            let _ = jooy_core::vcs::create_checkpoint(
+                                &app_path,
+                                "workspace-autosave: dirty tree before git pull",
+                                "autosave",
+                                None,
+                                None,
+                            );
+                        }
+                        let outcome = pull_app_repo(
+                            &app_path,
+                            &remote_name,
+                            branch_override.as_deref(),
+                            token.as_deref(),
+                            prefer_sys,
+                        )?;
+                        let st = inspect_git_sync_status(&app_path, &remote_name)?;
+                        let has_conflicts = !outcome.conflicts.is_empty() || st.has_conflicts;
+                        let conflict_files = if !outcome.conflicts.is_empty() {
+                            outcome.conflicts
+                        } else {
+                            st.conflict_files
+                        };
+                        Ok(GitSyncResult {
+                            action: outcome.action,
+                            transport_used: outcome.transport_used,
+                            remote_name: st.remote_name,
+                            remote_url: Some(outcome.remote_url),
+                            branch: outcome.branch,
+                            dirty: st.dirty,
+                            has_conflicts,
+                            conflict_files,
+                            ahead: st.ahead,
+                            behind: st.behind,
+                            local_head: outcome.local_head,
+                            remote_head: outcome.remote_head,
+                        })
+                    }
+                }
+            })
+            .await;
+
+            match sync_res {
+                Ok(Ok(wire)) => {
+                    shared.events.emit(
+                        "git.synced",
+                        Some(rec.id),
+                        Some(actor.to_owned()),
+                        format!(
+                            "action={} branch={} transport={} conflicts={}",
+                            wire.action,
+                            wire.branch,
+                            wire.transport_used,
+                            wire.conflict_files.len()
+                        ),
+                    );
+                    RpcResponse::ok(req.id, serde_json::to_value(wire).unwrap())
+                }
+                Ok(Err(err)) => map_domain_error(req.id, err),
+                Err(join_err) => map_domain_error(req.id, join_err.into()),
+            }
+        }
+        "deploy.preview" | "deploy.production" => {
+            let is_prod = req.method == "deploy.production";
+            let profile = if is_prod {
+                EnvProfile::Live
+            } else {
+                EnvProfile::Sandbox
+            };
+            let params: DeployParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+
+            // Defense-in-depth mandatory `bundle-secrets` check (`M5-T03` / `TS-E2E-07`)
+            if let Err(err) = shared
+                .engine
+                .enforce_pre_deploy_bundle_secrets(&rec.id)
+                .await
+            {
+                return map_domain_error(req.id, err);
+            }
+
+            let deploy_res = match params.target {
+                DeployTarget::DockerCompose => match shared.engine.export_docker_compose(&rec.id) {
+                    Ok(report) => Ok(DeployResult {
+                        app_id: rec.id.clone(),
+                        target: "docker-compose".to_owned(),
+                        profile,
+                        url_or_path: report.compose_path,
+                        services_exported: Some(report.services_exported as u32),
+                    }),
+                    Err(err) => Err(err),
+                },
+                DeployTarget::Vercel => {
+                    let Some(token) = shared
+                        .engine
+                        .resolve_integration_token("vercel", "VERCEL_TOKEN")
+                    else {
+                        return map_domain_error(
+                            req.id,
+                            anyhow::anyhow!(
+                                "VERCEL_TOKEN_MISSING: configure a Vercel API token via `jooy models set-key vercel <TOKEN>` or `VERCEL_TOKEN`"
+                            ),
+                        );
+                    };
+                    let mut provider = VercelDeploymentProvider::new(token);
+                    if let Some(ref proj) = params.project_name {
+                        provider = provider.with_project_name(proj.clone());
+                    }
+                    if let Some(ref base) = params.api_base {
+                        provider = provider.with_api_base(base.clone());
+                    }
+                    provider
+                        .deploy(
+                            &AppContext {
+                                app_id: rec.slug.clone(),
+                                root_dir: rec.path.clone(),
+                            },
+                            profile,
+                        )
+                        .await
+                        .map(|url| DeployResult {
+                            app_id: rec.id.clone(),
+                            target: "vercel".to_owned(),
+                            profile,
+                            url_or_path: url,
+                            services_exported: None,
+                        })
+                }
+            };
+
+            match deploy_res {
+                Ok(wire) => {
+                    shared.events.emit(
+                        "app.deployed",
+                        Some(rec.id),
+                        Some(actor.to_owned()),
+                        format!(
+                            "target={} profile={:?} -> {}",
+                            wire.target, profile, wire.url_or_path
+                        ),
+                    );
+                    RpcResponse::ok(req.id, serde_json::to_value(wire).unwrap())
+                }
                 Err(err) => map_domain_error(req.id, err),
             }
         }

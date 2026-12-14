@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/jooy"
+    ],
+    "resources": [
+      "resources/**/*"
+    ]
+  }
+}

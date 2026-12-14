@@ -239,19 +239,21 @@ pub fn locate_posix_bash(jooy_home: &Path, offline_res: Option<&Path>) -> Option
                 .join("bin")
                 .join("bash.exe"),
         );
-        if let Ok(pf) = std::env::var("ProgramFiles") {
-            candidates.push(PathBuf::from(pf).join("Git").join("bin").join("bash.exe"));
-        }
-        if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
-            candidates.push(PathBuf::from(pf86).join("Git").join("bin").join("bash.exe"));
-        }
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let b = dir.join("bash.exe");
-                // Skip legacy `System32\bash.exe` WSL shim when no WSL distro is installed!
-                let lower = b.to_string_lossy().to_ascii_lowercase();
-                if !lower.contains("system32") {
-                    candidates.push(b);
+        if std::env::var("JOOY_DISABLE_SYSTEM_GIT_BASH").as_deref() != Ok("1") {
+            if let Ok(pf) = std::env::var("ProgramFiles") {
+                candidates.push(PathBuf::from(pf).join("Git").join("bin").join("bash.exe"));
+            }
+            if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+                candidates.push(PathBuf::from(pf86).join("Git").join("bin").join("bash.exe"));
+            }
+            if let Ok(path_var) = std::env::var("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    let b = dir.join("bash.exe");
+                    // Skip legacy `System32\bash.exe` WSL shim when no WSL distro is installed!
+                    let lower = b.to_string_lossy().to_ascii_lowercase();
+                    if !lower.contains("system32") {
+                        candidates.push(b);
+                    }
                 }
             }
         }

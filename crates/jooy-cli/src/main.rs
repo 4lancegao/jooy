@@ -27,18 +27,20 @@ use jooy_types::{
     AppImportParams, AppRunParams, AppStatusResult, AppStopResult, AppsListResult, ChatMode,
     ChatSendParams, ChatsListResult, ClientRole, CodeSearchParams, CodeSearchResult,
     ConsentDecisionScope, ConsentListResult, ConsentRespondParams, ConsentRespondResult,
-    DepsAddParams, DepsAddResult, DoctorParams, DoctorResult, EmptyParams, EnvProfile,
-    EnvSchemaParams, EnvSchemaResult, EnvSetSecretParams, EnvSetSecretResult, FileDeleteParams,
-    FileDeleteResult, FileEditParams, FileEditResult, FileReadParams, FileReadResult,
-    FileRenameParams, FileRenameResult, FileWriteParams, FileWriteResult, FilesListParams,
-    FilesListResult, LogsReadParams, LogsReadResult, ModelsListResult, PolicyDecision,
-    PolicyListResult, PolicyResetResult, PolicySetParams, PolicySetResult, PreviewScreenshotParams,
+    DeployParams, DeployResult, DeployTarget, DepsAddParams, DepsAddResult, DoctorParams,
+    DoctorResult, EmptyParams, EnvProfile, EnvSchemaParams, EnvSchemaResult, EnvSetSecretParams,
+    EnvSetSecretResult, FileDeleteParams, FileDeleteResult, FileEditParams, FileEditResult,
+    FileReadParams, FileReadResult, FileRenameParams, FileRenameResult, FileWriteParams,
+    FileWriteResult, FilesListParams, FilesListResult, GitBranchParams, GitBranchResult,
+    GitRemoteConnectParams, GitRemoteConnectResult, GitSyncAction, GitSyncParams, GitSyncResult,
+    LogsReadParams, LogsReadResult, ModelsListResult, PolicyDecision, PolicyListResult,
+    PolicyResetResult, PolicySetParams, PolicySetResult, PreviewScreenshotParams,
     PreviewScreenshotResult, PreviewSelectionGetResult, PreviewSelectionSetParams,
     PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult, TemplatesListResult,
     TurnCancelResult, TurnIdParams, TurnStatusResult, VaultUnlockParams, VaultUnlockResult,
     VersionCheckpointParams, VersionCheckpointResult, VersionDiffParams, VersionDiffResult,
     VersionRevertParams, VersionRevertResult, VersionsListParams, VersionsListResult,
-    command_registry,
+    command_registry, export_reference_markdown,
 };
 
 mod mcp_install;
@@ -109,6 +111,38 @@ impl From<ConsentScopeArg> for ConsentDecisionScope {
             ConsentScopeArg::AllowOnce => ConsentDecisionScope::AllowOnce,
             ConsentScopeArg::AllowAlways => ConsentDecisionScope::AllowAlways,
             ConsentScopeArg::Deny => ConsentDecisionScope::Deny,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum GitSyncActionArg {
+    Status,
+    Push,
+    Pull,
+}
+
+impl From<GitSyncActionArg> for GitSyncAction {
+    fn from(val: GitSyncActionArg) -> Self {
+        match val {
+            GitSyncActionArg::Status => GitSyncAction::Status,
+            GitSyncActionArg::Push => GitSyncAction::Push,
+            GitSyncActionArg::Pull => GitSyncAction::Pull,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DeployTargetArg {
+    Vercel,
+    DockerCompose,
+}
+
+impl From<DeployTargetArg> for DeployTarget {
+    fn from(val: DeployTargetArg) -> Self {
+        match val {
+            DeployTargetArg::Vercel => DeployTarget::Vercel,
+            DeployTargetArg::DockerCompose => DeployTarget::DockerCompose,
         }
     }
 }
@@ -346,6 +380,24 @@ enum Commands {
         #[command(subcommand)]
         action: ConsentAction,
     },
+    /// Connect GitHub remotes, manage branches, or push/pull commits (`system git` + `git2` fallback).
+    Git {
+        #[command(subcommand)]
+        action: GitAction,
+    },
+    /// Run mandatory `bundle-secrets` scan and deploy an application (Vercel or Docker Compose export).
+    Deploy {
+        app: String,
+        #[arg(long, value_enum, default_value_t = DeployTargetArg::Vercel)]
+        target: DeployTargetArg,
+        /// Deploy to Production (`X-live`, always requires interactive user approval).
+        #[arg(long)]
+        prod: bool,
+        #[arg(long)]
+        project_name: Option<String>,
+        #[arg(long)]
+        api_base: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -419,7 +471,10 @@ enum VaultAction {
 
 #[derive(Debug, Subcommand)]
 enum ApiAction {
+    /// Output JSON Schema definitions for all registered RPC/MCP commands.
     Schema,
+    /// Output deterministic Markdown CLI & MCP command reference documentation (`M5-T05`).
+    Docs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -579,6 +634,71 @@ enum ConsentAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum GitAction {
+    /// Connect an existing Git remote URL or create a new GitHub repository.
+    Remote {
+        app: String,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, default_value = "origin")]
+        name: String,
+        /// Create a new GitHub repository with this name via GitHub REST API (`/user/repos`).
+        #[arg(long)]
+        create_github: Option<String>,
+        #[arg(long)]
+        private: bool,
+        #[arg(long)]
+        github_api_base: Option<String>,
+    },
+    /// Create or switch a local Git branch.
+    Branch {
+        app: String,
+        branch: String,
+        #[arg(long)]
+        no_checkout: bool,
+    },
+    /// Inspect sync/conflict status or push/pull commits.
+    Sync {
+        app: String,
+        #[arg(long, value_enum, default_value_t = GitSyncActionArg::Status)]
+        action: GitSyncActionArg,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long)]
+        branch: Option<String>,
+        /// Force pure vendored `git2` transport without invoking system `git`.
+        #[arg(long)]
+        no_system_git: bool,
+    },
+    /// Shorthand for `jooy git sync <app> --action status`.
+    Status {
+        app: String,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+    },
+    /// Shorthand for `jooy git sync <app> --action push`.
+    Push {
+        app: String,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long)]
+        no_system_git: bool,
+    },
+    /// Shorthand for `jooy git sync <app> --action pull`.
+    Pull {
+        app: String,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long)]
+        no_system_git: bool,
+    },
+}
+
 fn main() -> ExitCode {
     // Windows defaults the main thread stack to 1 MiB (vs 8 MiB on macOS/Linux), which unoptimized
     // debug async futures + JSON schema builders exceed (`0xc00000fd` STATUS_STACK_OVERFLOW).
@@ -639,6 +759,9 @@ fn run_with_runtime() -> ExitCode {
 
 fn classify_exit_code(err: &anyhow::Error) -> u8 {
     if let Some(rpc_err) = err.downcast_ref::<RemoteRpcError>() {
+        if rpc_err.code == -32022 || rpc_err.error_key == "BUNDLE_SECRETS_DETECTED" {
+            return 2;
+        }
         return match rpc_err.error_key.as_str() {
             "SERVICE_READY_TIMEOUT" => 124,
             "ENV_PREFIX_VIOLATION"
@@ -646,6 +769,9 @@ fn classify_exit_code(err: &anyhow::Error) -> u8 {
             | "INVALID_APP_NAME"
             | "INVALID_ENV_KEY"
             | "INVALID_PACKAGE_SPEC"
+            | "INVALID_REPO_NAME"
+            | "INVALID_REMOTE_URL"
+            | "INVALID_BRANCH_NAME"
             | "UNKNOWN_TEMPLATE" => 3,
             "APP_NOT_FOUND"
             | "APP_DIR_NOT_FOUND"
@@ -656,11 +782,15 @@ fn classify_exit_code(err: &anyhow::Error) -> u8 {
             | "VAULT_DECRYPT_FAILED"
             | "UNAUTHORIZED"
             | "ROLE_ESCALATION_DENIED"
+            | "GUI_PRIVILEGE_REQUIRED"
+            | "PERMISSION_DENIED"
+            | "PERMISSION_REQUIRED"
             | "POLICY_DENIED"
             | "CONSENT_DENIED"
             | "CONSENT_NO_APPROVER"
             | "CONSENT_TIMEOUT"
             | "AGENT_RECURSION_FORBIDDEN"
+            | "PATH_OUT_OF_BOUNDS"
             | "PATH_ESCAPE_BLOCKED"
             | "SYMLINK_ESCAPE_BLOCKED" => 5,
             _ => 1,
@@ -1312,13 +1442,17 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
             }
             Ok(0)
         }
-        Commands::Api {
-            action: ApiAction::Schema,
-        } => {
-            let specs = command_registry();
-            println!("{}", serde_json::to_string_pretty(&specs)?);
-            Ok(0)
-        }
+        Commands::Api { action } => match action {
+            ApiAction::Schema => {
+                let specs = command_registry();
+                println!("{}", serde_json::to_string_pretty(&specs)?);
+                Ok(0)
+            }
+            ApiAction::Docs => {
+                print!("{}", export_reference_markdown());
+                Ok(0)
+            }
+        },
         other => Box::pin(execute_m2_command(&home, cli.json, other)).await,
     }
 }
@@ -1892,8 +2026,202 @@ async fn execute_m2_command(home: &Path, json_mode: bool, command: Commands) -> 
                 Ok(0)
             }
         },
+        Commands::Git { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                GitAction::Remote {
+                    app,
+                    url,
+                    name,
+                    create_github,
+                    private,
+                    github_api_base,
+                } => {
+                    let res: GitRemoteConnectResult = client
+                        .call(
+                            "git.remote.connect",
+                            &GitRemoteConnectParams {
+                                app_id: app,
+                                remote_name: Some(name),
+                                remote_url: url,
+                                create_github_repo: create_github,
+                                private,
+                                github_api_base,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Connected {} -> {}", res.remote_name, res.remote_url);
+                    }
+                    Ok(0)
+                }
+                GitAction::Branch {
+                    app,
+                    branch,
+                    no_checkout,
+                } => {
+                    let res: GitBranchResult = client
+                        .call(
+                            "git.branch",
+                            &GitBranchParams {
+                                app_id: app,
+                                branch,
+                                checkout: !no_checkout,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!(
+                            "Branch '{}' ready (checked_out={})",
+                            res.branch, res.checked_out
+                        );
+                    }
+                    Ok(0)
+                }
+                GitAction::Sync {
+                    app,
+                    action,
+                    remote,
+                    branch,
+                    no_system_git,
+                } => {
+                    run_cli_git_sync(
+                        &mut client,
+                        json_mode,
+                        app,
+                        action.into(),
+                        remote,
+                        branch,
+                        !no_system_git,
+                    )
+                    .await
+                }
+                GitAction::Status { app, remote } => {
+                    run_cli_git_sync(
+                        &mut client,
+                        json_mode,
+                        app,
+                        GitSyncAction::Status,
+                        remote,
+                        None,
+                        true,
+                    )
+                    .await
+                }
+                GitAction::Push {
+                    app,
+                    remote,
+                    branch,
+                    no_system_git,
+                } => {
+                    run_cli_git_sync(
+                        &mut client,
+                        json_mode,
+                        app,
+                        GitSyncAction::Push,
+                        remote,
+                        branch,
+                        !no_system_git,
+                    )
+                    .await
+                }
+                GitAction::Pull {
+                    app,
+                    remote,
+                    branch,
+                    no_system_git,
+                } => {
+                    run_cli_git_sync(
+                        &mut client,
+                        json_mode,
+                        app,
+                        GitSyncAction::Pull,
+                        remote,
+                        branch,
+                        !no_system_git,
+                    )
+                    .await
+                }
+            }
+        }
+        Commands::Deploy {
+            app,
+            target,
+            prod,
+            project_name,
+            api_base,
+        } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let method = if prod {
+                "deploy.production"
+            } else {
+                "deploy.preview"
+            };
+            let res: DeployResult = client
+                .call(
+                    method,
+                    &DeployParams {
+                        app_id: app,
+                        target: target.into(),
+                        project_name,
+                        api_base,
+                    },
+                )
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                println!(
+                    "Deployed [{}] ({:?}) -> {}",
+                    res.target, res.profile, res.url_or_path
+                );
+            }
+            Ok(0)
+        }
         _ => unreachable!("handled in execute_cli"),
     }
+}
+
+async fn run_cli_git_sync(
+    client: &mut DaemonClient,
+    json_mode: bool,
+    app_id: String,
+    action: GitSyncAction,
+    remote_name: String,
+    branch: Option<String>,
+    prefer_system_git: bool,
+) -> Result<u8> {
+    let res: GitSyncResult = client
+        .call(
+            "git.sync",
+            &GitSyncParams {
+                app_id,
+                action,
+                remote_name: Some(remote_name),
+                branch,
+                prefer_system_git,
+            },
+        )
+        .await?;
+    if json_mode {
+        println!("{}", serde_json::to_string(&res)?);
+    } else {
+        println!(
+            "git {} [{}] branch={} ahead={} behind={} dirty={} conflicts={}",
+            res.action,
+            res.transport_used,
+            res.branch,
+            res.ahead,
+            res.behind,
+            res.dirty,
+            res.conflict_files.len()
+        );
+    }
+    Ok(if res.has_conflicts { 2 } else { 0 })
 }
 
 fn default_client_opts(home: &Path) -> ClientConnectOptions {

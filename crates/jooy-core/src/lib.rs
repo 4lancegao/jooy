@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use jooy_integrations::{
-    AppContext, DatabaseProvider, DiagnosticProblem, SqliteLocalDatabaseProvider, StateSnapshotRef,
+    AppContext, CheckProvider, ComposeExportReport, ComposeServiceInput, DatabaseProvider,
+    DiagnosticProblem, DockerComposeExporter, SqliteLocalDatabaseProvider, StateSnapshotRef,
 };
 use jooy_preview::{
     CompactDomSnapshot, extract_compact_dom_snapshot,
@@ -38,7 +39,7 @@ pub mod templates;
 pub mod vcs;
 
 use apps::AppManager;
-use checks::CheckRegistry;
+use checks::{BundleSecretsCheckProvider, CheckRegistry};
 use db::{AppRecord, CoreDb};
 use manifest::AppManifest;
 use runner::{AppRuntimeStatus, LogFilter, LogReadBatch, ServiceRunner, secret_scope_key};
@@ -89,7 +90,7 @@ impl CoreEngine {
         let backend_mode = select_secret_backend_mode(&jooy_home);
         let secrets = SecretStore::new(jooy_home.clone(), backend_mode, redactor.clone());
         let apps = AppManager::new(db.clone(), workspace_root);
-        let runner = ServiceRunner::new(redactor.clone(), None);
+        let runner = ServiceRunner::new(redactor.clone(), None).with_jooy_home(jooy_home.clone());
 
         Ok(Self {
             jooy_home,
@@ -193,6 +194,87 @@ impl CoreEngine {
                 root_dir: rec.path,
             })
             .await
+    }
+
+    /// Mandatory pre-deploy gate (`M5-T03` / `TS-E2E-07`): scans source and built client bundles
+    /// via `BundleSecretsCheckProvider` and blocks deployment immediately if any secret leak exists.
+    pub async fn enforce_pre_deploy_bundle_secrets(&self, id_or_slug: &str) -> Result<()> {
+        let (rec, _) = self.apps.get_app(id_or_slug)?;
+        let scanner = BundleSecretsCheckProvider::new();
+        let leaks = scanner
+            .run(&AppContext {
+                app_id: rec.id,
+                root_dir: rec.path,
+            })
+            .await?;
+        if let Some(first) = leaks.first() {
+            let loc = match (&first.file, first.line) {
+                (Some(f), Some(l)) => format!("{f}:{l}"),
+                (Some(f), None) => f.clone(),
+                _ => rec.slug,
+            };
+            bail!(
+                "BUNDLE_SECRETS_DETECTED: deployment blocked due to {} secret leak(s) (first at {}: [{}] {})",
+                leaks.len(),
+                loc,
+                first.code.as_deref().unwrap_or("SECRET"),
+                first.message
+            );
+        }
+        Ok(())
+    }
+
+    /// Exports multi-service (`http` + `worker`) `Dockerfile` + `docker-compose.yml` from `.jooy/app.toml` (`M5-T02`).
+    pub fn export_docker_compose(&self, id_or_slug: &str) -> Result<ComposeExportReport> {
+        let (rec, manifest) = self.apps.get_app(id_or_slug)?;
+        let ordered = manifest.normalized_services_in_start_order()?;
+        let env_keys: Vec<String> = manifest.env.keys().cloned().collect();
+
+        let mut next_port: u16 = 3000;
+        let services: Vec<ComposeServiceInput> = ordered
+            .into_iter()
+            .map(|svc| {
+                let is_worker = svc.kind == manifest::ServiceKind::Worker;
+                let assigned_port = if is_worker {
+                    None
+                } else {
+                    let p = svc.fixed_port.unwrap_or(next_port);
+                    next_port = p.saturating_add(1);
+                    Some(p)
+                };
+                ComposeServiceInput {
+                    name: svc.name,
+                    kind: if is_worker {
+                        "worker".to_owned()
+                    } else {
+                        "http".to_owned()
+                    },
+                    command: svc.dev,
+                    cwd: svc.cwd,
+                    port: assigned_port,
+                    health_path: svc.healthcheck,
+                    depends_on: svc.depends_on,
+                    env_keys: env_keys.clone(),
+                }
+            })
+            .collect();
+
+        let exporter = DockerComposeExporter { services };
+        exporter.export_to_dir(Path::new(&rec.path), &rec.slug)
+    }
+
+    /// Resolves a global integration token (e.g. `"github"`, `"vercel"`) from environment or `SecretStore`.
+    pub fn resolve_integration_token(&self, provider: &str, env_var: &str) -> Option<String> {
+        if let Ok(val) = std::env::var(env_var)
+            && !val.trim().is_empty()
+        {
+            return Some(val.trim().to_owned());
+        }
+        self.secrets
+            .get("provider", &provider.to_ascii_lowercase())
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
     }
 
     pub async fn capture_dom_snapshot(
@@ -554,9 +636,11 @@ fn select_secret_backend_mode(jooy_home: &Path) -> SecretBackendMode {
     {
         return SecretBackendMode::EncryptedVault;
     }
-    // In custom `JOOY_HOME` sandboxes (CI / isolated E2E tests) or headless Linux without D-Bus,
-    // avoid interactive OS Keychain modal dialogs by using `FileUnencrypted0600` (with explicit doctor warning).
-    if std::env::var_os("JOOY_HOME").is_some() {
+    // In custom `JOOY_HOME` sandboxes (CI / isolated in-process or CLI E2E tests) or headless Linux
+    // without D-Bus, avoid polluting or blocking on interactive OS Keychain modal dialogs.
+    if std::env::var_os("JOOY_HOME").is_some()
+        || jooy_runtime::jooy_home().ok().as_deref() != Some(jooy_home)
+    {
         return SecretBackendMode::FileUnencrypted0600;
     }
     #[cfg(target_os = "linux")]

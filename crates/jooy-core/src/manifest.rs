@@ -181,11 +181,11 @@ impl AppManifest {
         let raw_services = if !self.services.is_empty() {
             self.services.clone()
         } else {
-            let install = self
-                .commands
-                .as_ref()
-                .and_then(|c| c.install.clone())
-                .or_else(|| Some("pnpm install".to_owned()));
+            let install = match &self.commands {
+                Some(c) => c.install.clone(),
+                None if self.template == "minimal-node" => None,
+                None => Some("pnpm install".to_owned()),
+            };
             let dev = self
                 .commands
                 .as_ref()

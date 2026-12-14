@@ -44,6 +44,14 @@ import type {
   FileWriteResult,
   FilesListParams,
   FilesListResult,
+  GitBranchParams,
+  GitBranchResult,
+  GitRemoteConnectParams,
+  GitRemoteConnectResult,
+  GitSyncParams,
+  GitSyncResult,
+  DeployParams,
+  DeployResult,
   LogsReadParams,
   LogsReadResult,
   ModelSetKeyParams,
@@ -126,6 +134,11 @@ export interface RpcMethodMap {
   "policy.reset": { params: EmptyParams; result: PolicyResetResult };
   "consent.list": { params: EmptyParams; result: ConsentListResult };
   "consent.respond": { params: ConsentRespondParams; result: ConsentRespondResult };
+  "git.remote.connect": { params: GitRemoteConnectParams; result: GitRemoteConnectResult };
+  "git.branch": { params: GitBranchParams; result: GitBranchResult };
+  "git.sync": { params: GitSyncParams; result: GitSyncResult };
+  "deploy.preview": { params: DeployParams; result: DeployResult };
+  "deploy.production": { params: DeployParams; result: DeployResult };
 }
 
 export type RpcMethodName = keyof RpcMethodMap;

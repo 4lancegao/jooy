@@ -16,6 +16,7 @@ futures-util.workspace = true
 http.workspace = true
 jooy-agent-host.workspace = true
 jooy-core.workspace = true
+jooy-integrations.workspace = true
 jooy-runtime.workspace = true
 jooy-types.workspace = true
 rand.workspace = true

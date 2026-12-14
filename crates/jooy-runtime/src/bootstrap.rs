@@ -123,6 +123,27 @@ async fn check_node_candidate(bin: &Path, source: RuntimeSource) -> Option<Resol
     }
 }
 
+/// Discovers the bundled `resources/` directory from `JOOY_OFFLINE_RESOURCES_DIR` or adjacent to
+/// the running executable (`resources/` on Windows/Linux, `../Resources/` inside macOS `.app`).
+pub fn discover_offline_resources_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("JOOY_OFFLINE_RESOURCES_DIR")
+        && !explicit.trim().is_empty()
+    {
+        let p = PathBuf::from(explicit);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let parent = exe.parent()?;
+    [
+        parent.join("resources"),
+        parent.join("..").join("Resources"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_dir())
+}
+
 /// Locates an existing qualified Node >= 22.19.0 runtime in priority order:
 /// 1. Pre-bundled offline `resources/runtimes/` (Full Offline Bundle — zero network!)
 /// 2. Managed `~/.jooy/runtimes/node/`
@@ -133,8 +154,10 @@ pub async fn detect_node_runtime(
     offline_resources_dir: Option<&Path>,
 ) -> Option<ResolvedNodeRuntime> {
     let bin_name = node_binary_name();
+    let auto_offline = discover_offline_resources_dir();
+    let effective_offline = offline_resources_dir.or(auto_offline.as_deref());
 
-    if let Some(res_dir) = offline_resources_dir {
+    if let Some(res_dir) = effective_offline {
         for sub in [
             res_dir
                 .join("runtimes")

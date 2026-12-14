@@ -25,6 +25,32 @@ pub fn discover_headless_browser() -> Option<PathBuf> {
 
     let mut candidates: Vec<PathBuf> = Vec::new();
 
+    let shell_bin = if cfg!(windows) {
+        "chrome-headless-shell.exe"
+    } else {
+        "chrome-headless-shell"
+    };
+    if let Ok(offline_dir) = std::env::var("JOOY_OFFLINE_RESOURCES_DIR")
+        && !offline_dir.trim().is_empty()
+    {
+        candidates.push(
+            PathBuf::from(offline_dir)
+                .join("runtimes")
+                .join("chrome-headless-shell")
+                .join(shell_bin),
+        );
+    }
+    if let Ok(home_dir) = std::env::var("JOOY_HOME")
+        && !home_dir.trim().is_empty()
+    {
+        candidates.push(
+            PathBuf::from(home_dir)
+                .join("runtimes")
+                .join("chrome-headless-shell")
+                .join(shell_bin),
+        );
+    }
+
     #[cfg(target_os = "macos")]
     {
         candidates.extend([

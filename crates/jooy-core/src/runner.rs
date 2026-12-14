@@ -201,6 +201,7 @@ pub struct ServiceRunner {
     log_events_tx: tokio::sync::broadcast::Sender<(String, LogEntry)>,
     redactor: SecretRedactor,
     node_bin_dir: Option<PathBuf>,
+    jooy_home: Option<PathBuf>,
 }
 
 impl ServiceRunner {
@@ -212,7 +213,25 @@ impl ServiceRunner {
             log_events_tx,
             redactor,
             node_bin_dir,
+            jooy_home: None,
         }
+    }
+
+    pub fn with_jooy_home(mut self, jooy_home: PathBuf) -> Self {
+        self.jooy_home = Some(jooy_home);
+        self
+    }
+
+    async fn resolve_effective_node_bin_dir(&self) -> Option<PathBuf> {
+        if let Some(ref explicit) = self.node_bin_dir {
+            return Some(explicit.clone());
+        }
+        if let Some(ref home) = self.jooy_home
+            && let Some(rt) = jooy_runtime::bootstrap::detect_node_runtime(home, None).await
+        {
+            return rt.node_bin.parent().map(Path::to_path_buf);
+        }
+        None
     }
 
     pub fn subscribe_logs(&self) -> tokio::sync::broadcast::Receiver<(String, LogEntry)> {
@@ -292,6 +311,7 @@ impl ServiceRunner {
         let ordered_specs = manifest.normalized_services_in_start_order()?;
         let app_root = PathBuf::from(&app.path);
         let log_buf = self.logs_for_app(&app.id);
+        let effective_node_dir = self.resolve_effective_node_bin_dir().await;
 
         // Run install step if `node_modules` is absent and an `install` command is specified
         for spec in &ordered_specs {
@@ -309,7 +329,7 @@ impl ServiceRunner {
                 run_one_shot_shell_command(
                     install_cmd,
                     &svc_dir,
-                    self.node_bin_dir.as_deref(),
+                    effective_node_dir.as_deref(),
                     Duration::from_secs(180),
                 )
                 .await
@@ -445,8 +465,8 @@ impl ServiceRunner {
             }
         }
 
-        if let Some(ref node_dir) = self.node_bin_dir {
-            let merged_path = prepend_dir_to_path(node_dir);
+        if let Some(node_dir) = self.resolve_effective_node_bin_dir().await {
+            let merged_path = prepend_dir_to_path(&node_dir);
             cmd.env("PATH", merged_path);
         }
 

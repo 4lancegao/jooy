@@ -558,6 +558,9 @@ fn should_stream_tool_progress(tool_name: &str) -> bool {
             | "deps_add"
             | "preview_screenshot"
             | "problems_check"
+            | "git_sync"
+            | "deploy_preview"
+            | "deploy_production"
     )
 }
 

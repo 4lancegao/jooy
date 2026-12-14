@@ -882,6 +882,116 @@ pub struct DaemonEventWire {
     pub timestamp_ms: f64,
 }
 
+// ============================================================================
+// M5: GitHub Remote Sync (`M5-T01`) & Pluggable Deployers (`M5-T02`)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct GitRemoteConnectParams {
+    pub app_id: String,
+    #[serde(default)]
+    pub remote_name: Option<String>,
+    #[serde(default)]
+    pub remote_url: Option<String>,
+    #[serde(default)]
+    pub create_github_repo: Option<String>,
+    #[serde(default)]
+    pub private: bool,
+    #[serde(default)]
+    pub github_api_base: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct GitRemoteConnectResult {
+    pub remote_name: String,
+    pub remote_url: String,
+    pub github_html_url: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct GitBranchParams {
+    pub app_id: String,
+    pub branch: String,
+    #[serde(default = "default_true")]
+    pub checkout: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct GitBranchResult {
+    pub branch: String,
+    pub checked_out: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GitSyncAction {
+    #[default]
+    Status,
+    Push,
+    Pull,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct GitSyncParams {
+    pub app_id: String,
+    #[serde(default)]
+    pub action: GitSyncAction,
+    #[serde(default)]
+    pub remote_name: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default = "default_true")]
+    pub prefer_system_git: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct GitSyncResult {
+    pub action: String,
+    pub transport_used: String,
+    pub remote_name: String,
+    pub remote_url: Option<String>,
+    pub branch: String,
+    pub dirty: bool,
+    pub has_conflicts: bool,
+    pub conflict_files: Vec<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub local_head: Option<String>,
+    pub remote_head: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeployTarget {
+    #[default]
+    Vercel,
+    DockerCompose,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct DeployParams {
+    pub app_id: String,
+    #[serde(default)]
+    pub target: DeployTarget,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub api_base: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct DeployResult {
+    pub app_id: String,
+    pub target: String,
+    pub profile: EnvProfile,
+    pub url_or_path: String,
+    pub services_exported: Option<u32>,
+}
+
 /// Single-source-of-truth command registration entry.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CommandSpec {
@@ -1409,6 +1519,61 @@ pub fn command_registry() -> Vec<CommandSpec> {
             input_schema: schema_value::<ModelSetKeyParams>(),
             output_schema: schema_value::<ModelSetKeyResult>(),
         },
+        CommandSpec {
+            name: "git.remote.connect".to_owned(),
+            summary: "Connect a Git remote URL or create a new GitHub repository (`git` + `git2` fallback).".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::ExternalSandbox,
+            mcp_tool: Some("git_remote_connect".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "git remote".to_owned(),
+            input_schema: schema_value::<GitRemoteConnectParams>(),
+            output_schema: schema_value::<GitRemoteConnectResult>(),
+        },
+        CommandSpec {
+            name: "git.branch".to_owned(),
+            summary: "Create or switch a local Git branch inside an application repository via `git2`.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("git_branch".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "git branch".to_owned(),
+            input_schema: schema_value::<GitBranchParams>(),
+            output_schema: schema_value::<GitBranchResult>(),
+        },
+        CommandSpec {
+            name: "git.sync".to_owned(),
+            summary: "Inspect Git sync/conflict status or push/pull commits (`system git` first + vendored `git2` fallback).".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::ExternalSandbox,
+            mcp_tool: Some("git_sync".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "git sync".to_owned(),
+            input_schema: schema_value::<GitSyncParams>(),
+            output_schema: schema_value::<GitSyncResult>(),
+        },
+        CommandSpec {
+            name: "deploy.preview".to_owned(),
+            summary: "Run mandatory `bundle-secrets` scan and deploy a Sandbox Preview (Vercel Preview or Docker Compose export).".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::ExternalSandbox,
+            mcp_tool: Some("deploy_preview".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "deploy".to_owned(),
+            input_schema: schema_value::<DeployParams>(),
+            output_schema: schema_value::<DeployResult>(),
+        },
+        CommandSpec {
+            name: "deploy.production".to_owned(),
+            summary: "Run mandatory `bundle-secrets` scan and deploy to Production (`X-live`, always requires human approval).".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::ExternalLive,
+            mcp_tool: Some("deploy_production".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "deploy --prod".to_owned(),
+            input_schema: schema_value::<DeployParams>(),
+            output_schema: schema_value::<DeployResult>(),
+        },
     ]
 }
 
@@ -1549,13 +1714,81 @@ pub fn export_typescript_bindings() -> Result<String, String> {
         .register::<TurnStatusResult>()
         .register::<TurnIdParams>()
         .register::<TurnCancelResult>()
-        .register::<DaemonEventWire>();
+        .register::<DaemonEventWire>()
+        .register::<GitRemoteConnectParams>()
+        .register::<GitRemoteConnectResult>()
+        .register::<GitBranchParams>()
+        .register::<GitBranchResult>()
+        .register::<GitSyncAction>()
+        .register::<GitSyncParams>()
+        .register::<GitSyncResult>()
+        .register::<DeployTarget>()
+        .register::<DeployParams>()
+        .register::<DeployResult>();
 
     let exporter = specta_typescript::Typescript::default()
         .header("// @generated by `jooy-types` (specta). Do not edit manually.\n");
     exporter
         .export(&types, specta_serde::Format)
         .map_err(|err| format!("specta export error: {err}"))
+}
+
+/// Generates deterministic CLI & MCP reference documentation directly from the single
+/// authoritative `command_registry()` (`M5-T05` zero-drift CI gate).
+pub fn export_reference_markdown() -> String {
+    use std::fmt::Write as _;
+
+    let specs = command_registry();
+    let mcp_count = specs.iter().filter(|s| s.mcp_tool.is_some()).count();
+    let mut md = String::new();
+
+    let _ = writeln!(
+        md,
+        "<!-- @generated by `jooy-types::export_reference_markdown`. Do not edit manually. -->"
+    );
+    let _ = writeln!(md, "# Jooy CLI & MCP Command Reference\n");
+    let _ = writeln!(
+        md,
+        "- **Protocol Version**: `{}.{}`",
+        CURRENT_PROTOCOL.major, CURRENT_PROTOCOL.minor
+    );
+    let _ = writeln!(md, "- **Registered RPC Commands**: `{}`", specs.len());
+    let _ = writeln!(md, "- **Exposed MCP Tools**: `{}`\n", mcp_count);
+
+    let _ = writeln!(md, "## Command Matrix\n");
+    let _ = writeln!(
+        md,
+        "| RPC Method | Toolset | Risk | CLI Subcommand | MCP Tool / Exemption | Summary |"
+    );
+    let _ = writeln!(md, "|---|---|---|---|---|---|");
+
+    for spec in &specs {
+        let risk_label = match spec.risk {
+            RiskLevel::Read => "`R`",
+            RiskLevel::Write => "`W`",
+            RiskLevel::Destructive => "`D`",
+            RiskLevel::ExternalSandbox => "`X-sandbox`",
+            RiskLevel::ExternalLive => "`X-live`",
+        };
+        let toolset_label = format!("{:?}", spec.toolset).to_ascii_lowercase();
+        let mcp_col = match (&spec.mcp_tool, &spec.mcp_exemption_reason) {
+            (Some(tool), _) => format!("`{tool}`"),
+            (None, Some(reason)) => format!("*Exempt*: {}", reason.replace('|', "\\|")),
+            _ => "-".to_owned(),
+        };
+        let _ = writeln!(
+            md,
+            "| `{}` | `{}` | {} | `jooy {}` | {} | {} |",
+            spec.name,
+            toolset_label,
+            risk_label,
+            spec.cli_subcommand,
+            mcp_col,
+            spec.summary.replace('|', "\\|")
+        );
+    }
+
+    md
 }
 
 #[cfg(test)]
@@ -1608,6 +1841,29 @@ mod tests {
             on_disk,
             generated.replace("\r\n", "\n"),
             "TypeScript bindings drifted! Re-run with JOOY_UPDATE_BINDINGS=1 cargo test -p jooy-types"
+        );
+    }
+
+    #[test]
+    fn ts_unit_03_reference_docs_up_to_date() {
+        let generated = export_reference_markdown();
+        let docs_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/cli-and-mcp.md");
+
+        if std::env::var("JOOY_UPDATE_BINDINGS").as_deref() == Ok("1") || !docs_path.exists() {
+            if let Some(parent) = docs_path.parent() {
+                std::fs::create_dir_all(parent).expect("create docs/reference dir");
+            }
+            std::fs::write(&docs_path, &generated).expect("write docs/reference/cli-and-mcp.md");
+        }
+
+        let on_disk = std::fs::read_to_string(&docs_path)
+            .expect("docs/reference/cli-and-mcp.md must exist")
+            .replace("\r\n", "\n");
+        assert_eq!(
+            on_disk,
+            generated.replace("\r\n", "\n"),
+            "CLI/MCP reference docs drifted! Re-run with JOOY_UPDATE_BINDINGS=1 cargo test -p jooy-types"
         );
     }
 }

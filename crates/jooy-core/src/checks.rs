@@ -54,6 +54,8 @@ impl CheckRegistry {
 
 pub struct BundleSecretsCheckProvider {
     secret_re: Regex,
+    public_env_secret_re: Regex,
+    db_uri_re: Regex,
 }
 
 impl Default for BundleSecretsCheckProvider {
@@ -65,10 +67,22 @@ impl Default for BundleSecretsCheckProvider {
 impl BundleSecretsCheckProvider {
     pub fn new() -> Self {
         let secret_re = Regex::new(
-            r"\b(sk_live_[A-Za-z0-9_]{6,}|sk_test_[A-Za-z0-9_]{6,}|whsec_[A-Za-z0-9_]{6,}|ghp_[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{16})\b",
+            r"(?:-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk_live_[A-Za-z0-9_]{6,}|sk_test_[A-Za-z0-9_]{6,}|rk_live_[A-Za-z0-9_]{6,}|whsec_[A-Za-z0-9_]{6,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16})\b)",
         )
         .expect("compile bundle secrets regex");
-        Self { secret_re }
+        let public_env_secret_re = Regex::new(
+            r"\b((?:NEXT_PUBLIC_|VITE_)[A-Z0-9_]*(?:SECRET|PRIVATE|PASSWORD|DATABASE_URL|SERVICE_ROLE)[A-Z0-9_]*)\b",
+        )
+        .expect("compile public env secret leak regex");
+        let db_uri_re = Regex::new(
+            r#"\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^/\s"']*:[^@/\s"']+@[^/\s"']+)"#,
+        )
+        .expect("compile database credential URI regex");
+        Self {
+            secret_re,
+            public_env_secret_re,
+            db_uri_re,
+        }
     }
 }
 
@@ -80,7 +94,7 @@ impl CheckProvider for BundleSecretsCheckProvider {
 
     async fn run(&self, app: &AppContext) -> Result<Vec<DiagnosticProblem>> {
         let root = PathBuf::from(&app.root_dir);
-        let files = collect_source_files(&root);
+        let files = collect_source_and_bundle_files(&root);
         let mut problems = Vec::new();
 
         for file_path in files {
@@ -88,18 +102,60 @@ impl CheckProvider for BundleSecretsCheckProvider {
                 continue;
             };
             let rel = relative_slash_path(&root, &file_path);
+            let in_built_bundle = rel.starts_with("dist/")
+                || rel.starts_with("build/")
+                || rel.starts_with(".next/static/");
+
             for (idx, line) in content.lines().enumerate() {
+                let line_no = (idx + 1) as u32;
                 if let Some(mat) = self.secret_re.find(line) {
-                    let prefix = &mat.as_str()[..7.min(mat.as_str().len())];
+                    let prefix = &mat.as_str()[..8.min(mat.as_str().len())];
                     problems.push(DiagnosticProblem {
                         suite: "bundle-secrets".to_owned(),
                         severity: "error".to_owned(),
                         file: Some(rel.clone()),
-                        line: Some((idx + 1) as u32),
+                        line: Some(line_no),
                         column: Some((mat.start() + 1) as u32),
-                        code: Some("SECRET_IN_SOURCE".to_owned()),
+                        code: Some(
+                            if in_built_bundle {
+                                "SECRET_IN_BUNDLE"
+                            } else {
+                                "SECRET_IN_SOURCE"
+                            }
+                            .to_owned(),
+                        ),
                         message: format!(
-                            "Hardcoded secret key ('{prefix}...') detected in source code. Move secrets to `jooy env set` / server environment."
+                            "Hardcoded secret key ('{prefix}...') detected in {}. Move secrets to `jooy env set` / server environment.",
+                            if in_built_bundle { "client build output" } else { "source code" }
+                        ),
+                    });
+                }
+                if let Some(mat) = self.public_env_secret_re.find(line) {
+                    problems.push(DiagnosticProblem {
+                        suite: "bundle-secrets".to_owned(),
+                        severity: "error".to_owned(),
+                        file: Some(rel.clone()),
+                        line: Some(line_no),
+                        column: Some((mat.start() + 1) as u32),
+                        code: Some("PUBLIC_ENV_SECRET_LEAK".to_owned()),
+                        message: format!(
+                            "Client-exposed public env variable '{}' appears to reference a private secret or database credential.",
+                            mat.as_str()
+                        ),
+                    });
+                }
+                if let Some(mat) = self.db_uri_re.find(line) {
+                    let scheme = mat.as_str().split("://").next().unwrap_or("db");
+                    problems.push(DiagnosticProblem {
+                        suite: "bundle-secrets".to_owned(),
+                        severity: "error".to_owned(),
+                        file: Some(rel.clone()),
+                        line: Some(line_no),
+                        column: Some((mat.start() + 1) as u32),
+                        code: Some("DB_URI_IN_BUNDLE".to_owned()),
+                        message: format!(
+                            "Database connection URI ('{scheme}://...') with embedded credentials detected in {}.",
+                            if in_built_bundle { "client build output" } else { "source code" }
                         ),
                     });
                 }
@@ -329,6 +385,37 @@ fn collect_source_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Collects source files AND built frontend bundle files (`dist/`, `build/`, `.next/static/`)
+/// for `BundleSecretsCheckProvider` (`M5-T03` / `TS-E2E-07`).
+fn collect_source_and_bundle_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = collect_source_files(root);
+    for bundle_sub in ["dist", "build", ".next/static"] {
+        let sub_dir = root.join(bundle_sub);
+        if !sub_dir.is_dir() {
+            continue;
+        }
+        let mut stack = vec![sub_dir];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if let Some(ext) = p.extension().and_then(|s| s.to_str())
+                    && matches!(ext, "js" | "mjs" | "cjs" | "html" | "json")
+                {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn relative_slash_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -375,5 +462,34 @@ mod tests {
                 .iter()
                 .any(|p| { p.suite == "typecheck" && p.file.as_deref() == Some("src/Broken.tsx") })
         );
+
+        // M5-T03: Also catches `NEXT_PUBLIC_*`/`VITE_*` secret leaks and built `dist/` bundle secrets + DB URIs!
+        std::fs::create_dir_all(tmp.path().join("dist/assets")).unwrap();
+        std::fs::write(
+            tmp.path().join("src/env.ts"),
+            "export const bad = import.meta.env.VITE_STRIPE_SECRET_KEY;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("dist/assets/index.js"),
+            "const db = \"postgres://admin:supersecret@db.internal:5432/shop\";\n",
+        )
+        .unwrap();
+
+        let problems2 = reg
+            .run_all(&AppContext {
+                app_id: "app_1".to_owned(),
+                root_dir: tmp.path().to_string_lossy().into_owned(),
+            })
+            .await
+            .unwrap();
+        assert!(problems2.iter().any(|p| {
+            p.code.as_deref() == Some("PUBLIC_ENV_SECRET_LEAK")
+                && p.file.as_deref() == Some("src/env.ts")
+        }));
+        assert!(problems2.iter().any(|p| {
+            p.code.as_deref() == Some("DB_URI_IN_BUNDLE")
+                && p.file.as_deref() == Some("dist/assets/index.js")
+        }));
     }
 }

@@ -165,6 +165,23 @@ export type DaemonEventWire = {
 	timestamp_ms: number | null,
 };
 
+export type DeployParams = {
+	app_id: string,
+	target?: DeployTarget,
+	project_name?: string | null,
+	api_base?: string | null,
+};
+
+export type DeployResult = {
+	app_id: string,
+	target: string,
+	profile: EnvProfile,
+	url_or_path: string,
+	services_exported?: number | null,
+};
+
+export type DeployTarget = "vercel" | "docker-compose";
+
 export type DepsAddParams = {
 	app_id: string,
 	packages: string[],
@@ -310,6 +327,57 @@ export type FilesListParams = {
 
 export type FilesListResult = {
 	files: FileEntryWire[],
+};
+
+export type GitBranchParams = {
+	app_id: string,
+	branch: string,
+	checkout?: boolean,
+};
+
+export type GitBranchResult = {
+	branch: string,
+	checked_out: boolean,
+};
+
+export type GitRemoteConnectParams = {
+	app_id: string,
+	remote_name?: string | null,
+	remote_url?: string | null,
+	create_github_repo?: string | null,
+	private?: boolean,
+	github_api_base?: string | null,
+};
+
+export type GitRemoteConnectResult = {
+	remote_name: string,
+	remote_url: string,
+	github_html_url?: string | null,
+};
+
+export type GitSyncAction = "status" | "push" | "pull";
+
+export type GitSyncParams = {
+	app_id: string,
+	action?: GitSyncAction,
+	remote_name?: string | null,
+	branch?: string | null,
+	prefer_system_git?: boolean,
+};
+
+export type GitSyncResult = {
+	action: string,
+	transport_used: string,
+	remote_name: string,
+	remote_url?: string | null,
+	branch: string,
+	dirty: boolean,
+	has_conflicts: boolean,
+	conflict_files: string[],
+	ahead: number,
+	behind: number,
+	local_head?: string | null,
+	remote_head?: string | null,
 };
 
 export type HandshakeParams = {

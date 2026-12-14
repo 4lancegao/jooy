@@ -1,0 +1,162 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish GitHub Release assets (set false for dry-run packaging)"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-cli-and-installers:
+    name: Release Matrix (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 locks standalone Linux CLI & Linux packages to glibc >= 2.35 (`M5-T05` / `TS-OOTB-01`)
+          - label: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            tauri_bundles: "deb,rpm,appimage"
+          - label: macos-aarch64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            tauri_bundles: "app,dmg"
+          - label: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            tauri_bundles: "nsis,msi"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri v2 & OpenSSL system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            pkg-config \
+            rpm \
+            build-essential
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: "pnpm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace JS/TS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify zero-drift TypeScript bindings & CLI/MCP reference docs (`M5-T05`)
+        run: cargo test -p jooy-types
+
+      - name: Build & Stage `jooy` sidecar + standalone CLI binary
+        run: node ./scripts/prepare-sidecar.mjs --target ${{ matrix.target }}
+
+      - name: Package Standalone CLI archive (`M5-T05`)
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            cp "target/${{ matrix.target }}/release/jooy.exe" dist-release/jooy.exe
+            (cd dist-release && 7z a -tzip "jooy-${{ matrix.target }}.zip" jooy.exe && rm -f jooy.exe)
+          else
+            cp "target/${{ matrix.target }}/release/jooy" dist-release/jooy
+            chmod 0755 dist-release/jooy
+            tar -C dist-release -czf "dist-release/jooy-${{ matrix.target }}.tar.gz" jooy
+            rm -f dist-release/jooy
+          fi
+
+      - name: Build Tauri v2 Slim Installer (`< 35 MiB`)
+        run: pnpm --filter @jooy/desktop tauri build --target ${{ matrix.target }} --bundles ${{ matrix.tauri_bundles }} --config src-tauri/tauri.bundle.conf.json
+
+      - name: Stage Slim bundles
+        shell: bash
+        run: |
+          mkdir -p dist-release/slim
+          find target/${{ matrix.target }}/release/bundle -maxdepth 3 -type f \( -name "*.dmg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.exe" -o -name "*.msi" -o -name "*.sig" -o -name "*.tar.gz" \) -exec cp {} dist-release/slim/ \; || true
+
+      - name: Stage Offline Resources & Build Tauri v2 Full Offline Installer (`M5-T04`)
+        run: |
+          node ./scripts/build-offline-resources.mjs --mode full
+          pnpm --filter @jooy/desktop tauri build --target ${{ matrix.target }} --bundles ${{ matrix.tauri_bundles }} --config src-tauri/tauri.full.conf.json
+
+      - name: Stage Full Offline bundles
+        shell: bash
+        run: |
+          mkdir -p dist-release/full
+          for f in $(find target/${{ matrix.target }}/release/bundle -maxdepth 3 -type f \( -name "*.dmg" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.exe" -o -name "*.msi" \)); do
+            base="$(basename "$f")"
+            cp "$f" "dist-release/full/FullOffline-${base}"
+          done
+
+      - name: Upload platform release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: dist-release/**
+
+  assemble-release:
+    name: Assemble Checksums & Updater Manifest
+    needs: build-cli-and-installers
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: collected-artifacts
+
+      - name: Flatten release assets, generate `SHA256SUMS.txt` & `latest.json`
+        run: |
+          mkdir -p release-out
+          find collected-artifacts -type f -exec cp {} release-out/ \;
+          VERSION_TAG="${GITHUB_REF_NAME:-v0.1.0}"
+          node ./scripts/generate-updater-manifest.mjs \
+            --version "${VERSION_TAG#v}" \
+            --artifacts-dir release-out \
+            --out release-out/latest.json
+          (cd release-out && sha256sum * > SHA256SUMS.txt)
+          cat release-out/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-out/*
+          generate_release_notes: true

@@ -1,0 +1,81 @@
+name: Cross-Platform Bare-Metal & Air-Gapped OOTB Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "feat/m5-*"
+    tags:
+      - "v*"
+  schedule:
+    - cron: "0 4 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ootb-and-release-verification:
+    name: Bare-Metal & Air-Gapped OOTB (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri v2 & OpenSSL dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            pkg-config \
+            build-essential
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22 LTS (build-time staging only; stripped during OOTB tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: "pnpm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace JS/TS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Tauri Updater `v0.1.0 -> v0.1.1` Ed25519 self-test (`TS-XPLAT-05`)
+        run: node ./scripts/generate-updater-manifest.mjs --verify-self-test
+
+      - name: Verify Standalone CLI installer dry-run (`M5-T05`)
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            pwsh -NoProfile -File ./scripts/install.ps1 -DryRun
+          else
+            JOOY_INSTALL_DRY_RUN=1 sh ./scripts/install.sh
+          fi
+
+      - name: Verify zero-drift CLI/MCP docs & TypeScript bindings (`M5-T05`)
+        run: cargo test -p jooy-types
+
+      - name: Run M5 GitHub `git2` Sync, `bundle-secrets`, Vercel/Docker Deploy & Air-Gapped Bare-Metal OOTB Suite (`TS-OOTB-01..04`, `TS-XPLAT-06`)
+        run: cargo test -p jooy-cli --test m5_release_ootb_e2e -- --nocapture

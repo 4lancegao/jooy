@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+# WinGet singleton manifest template for Jooy (`M5-T05`).
+PackageIdentifier: Jooy.Jooy
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Jooy Contributors
+PackageName: Jooy
+PackageUrl: https://github.com/4lancegao/jooy
+License: Apache-2.0
+ShortDescription: Open-source, local-first, agent-native AI App Builder (Studio GUI + CLI + MCP Server)
+Commands:
+  - jooy
+Installers:
+  - Architecture: x64
+    InstallerType: nullsoft
+    Scope: user
+    InstallerUrl: https://github.com/4lancegao/jooy/releases/download/v0.1.0/Jooy_0.1.0_x64-setup.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: singleton
+ManifestVersion: 1.6.0
