@@ -910,6 +910,27 @@ impl PiSessionPool {
         evicted
     }
 
+    pub async fn evict_app(&self, app_id: &str) -> usize {
+        let mut to_shutdown = Vec::new();
+        {
+            let mut guard = self.sessions.lock().await;
+            guard.retain(|_, session| {
+                if session.app_id == app_id {
+                    to_shutdown.push(Arc::clone(session));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let count = to_shutdown.len();
+        for s in to_shutdown {
+            self.session_tokens.lock().unwrap().remove(&s.session_token);
+            s.shutdown().await;
+        }
+        count
+    }
+
     pub async fn shutdown_all(&self) {
         let all: Vec<Arc<PiRpcSession>> = {
             let mut guard = self.sessions.lock().await;

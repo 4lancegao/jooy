@@ -1360,6 +1360,11 @@ async fn handle_authenticated_command(
                 Ok(p) => p,
                 Err(r) => return r,
             };
+            if let Ok((rec, _)) = shared.engine.resolve_app(&params.app_id).await {
+                // Evict any warm `pi --mode rpc` subprocess whose `cwd` is inside `rec.path`
+                // so Windows releases directory handles before `--purge` (`TS-OOTB-02`).
+                shared.agent_host.evict_app(&rec.id).await;
+            }
             match shared
                 .engine
                 .delete_app_safely(&params.app_id, params.purge)

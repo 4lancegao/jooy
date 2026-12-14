@@ -78,4 +78,12 @@ jobs:
         run: cargo test -p jooy-types
 
       - name: Run M5 GitHub `git2` Sync, `bundle-secrets`, Vercel/Docker Deploy & Air-Gapped Bare-Metal OOTB Suite (`TS-OOTB-01..04`, `TS-XPLAT-06`)
-        run: cargo test -p jooy-cli --test m5_release_ootb_e2e -- --nocapture
+        shell: bash
+        run: |
+          if ! cargo test -p jooy-cli --test m5_release_ootb_e2e -- --nocapture > ootb-test.log 2>&1; then
+            cat ootb-test.log
+            TAIL_LOG=$(tail -n 30 ootb-test.log | tr '\n' ' ' | tr '\r' ' ')
+            echo "::error title=OOTB Test Failure::$TAIL_LOG"
+            exit 1
+          fi
+          cat ootb-test.log

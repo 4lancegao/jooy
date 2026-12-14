@@ -93,6 +93,10 @@ impl AgentHost {
         self.pool.validate_session_token(token)
     }
 
+    pub async fn evict_app(&self, app_id: &str) {
+        let _ = self.pool.evict_app(app_id).await;
+    }
+
     pub async fn shutdown(&self) {
         self.pool.shutdown_all().await;
     }

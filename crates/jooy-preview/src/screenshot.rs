@@ -147,6 +147,8 @@ pub async fn capture_loopback_screenshot_png(
         .arg("--disable-breakpad")
         .arg("--disable-crash-reporter")
         .arg("--metrics-recording-only")
+        .arg("--no-proxy-server")
+        .arg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost")
         .arg("--virtual-time-budget=1500")
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg(format!("--window-size={},{}", viewport.0, viewport.1))
