@@ -67,8 +67,8 @@ jobs:
       - name: Run JS/TS & live `pi --mode rpc` verification
         run: pnpm test
 
-      - name: Build Desktop React frontend
-        run: pnpm --filter @jooy/desktop build
+      - name: Build TypeScript SDK & Desktop React frontend
+        run: pnpm --filter @jooy/sdk build && pnpm --filter @jooy/desktop build
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check

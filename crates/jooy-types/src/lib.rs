@@ -1,7 +1,7 @@
 //! Shared wire contracts, capability registry metadata, JSON Schema builders,
 //! and TypeScript binding generation (`specta`) for Jooy (`M0-T03` / `M1-T13`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
@@ -263,13 +263,17 @@ pub struct AppIdParams {
     pub app_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Type)]
 pub struct AppCreateParams {
     pub name: String,
     #[serde(default)]
     pub slug: Option<String>,
     #[serde(default)]
     pub template: Option<String>,
+    #[serde(default)]
+    pub pack: Option<String>,
+    #[serde(default)]
+    pub pack_params: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
@@ -992,6 +996,184 @@ pub struct DeployResult {
     pub services_exported: Option<u32>,
 }
 
+// ============================================================================
+// M6: Domain Packs, Webhooks, DB Lifecycle, Tunnels, Journey Smoke & Scoped HTTP Tokens
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PackSummaryWire {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub domain: String,
+    pub description: String,
+    pub source: String,
+    pub modules: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PacksListResult {
+    pub packs: Vec<PackSummaryWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PackInstallParams {
+    pub source: String,
+    #[serde(default)]
+    pub register_source_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PackInstallResult {
+    pub pack: PackSummaryWire,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ModuleAddParams {
+    pub app_id: String,
+    pub module_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ModuleAddResult {
+    pub app_id: String,
+    pub module_id: String,
+    pub modules: Vec<String>,
+    pub commit_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct DbActionResult {
+    pub app_id: String,
+    pub action: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct WebhookTriggerParams {
+    pub app_id: String,
+    pub provider: String,
+    pub event_type: String,
+    #[serde(default)]
+    pub event_id: Option<String>,
+    #[serde(default)]
+    pub payload_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct WebhookDeliveryWire {
+    pub event_id: String,
+    pub provider: String,
+    pub event_type: String,
+    pub target_url: String,
+    pub status_code: u16,
+    pub duration_ms: f64,
+    pub response_preview: String,
+    pub timestamp_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct WebhookLogsParams {
+    pub app_id: String,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct WebhookLogsResult {
+    pub app_id: String,
+    pub deliveries: Vec<WebhookDeliveryWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct TunnelOpenParams {
+    pub app_id: String,
+    #[serde(default)]
+    pub service: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct TunnelOpenResult {
+    pub app_id: String,
+    pub service: String,
+    pub local_port: u16,
+    pub public_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PreviewActParams {
+    pub app_id: String,
+    #[serde(default)]
+    pub journey: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct JourneyStepWire {
+    pub step: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct PreviewActResult {
+    pub app_id: String,
+    pub passed: bool,
+    pub desktop_viewport: String,
+    pub mobile_viewport: String,
+    pub order_id: Option<String>,
+    pub order_status: Option<String>,
+    pub stock_before: f64,
+    pub stock_after_double_webhook: f64,
+    pub mail_outbox_count: u32,
+    pub seo_errors: u32,
+    pub steps: Vec<JourneyStepWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ScopedTokenCreateParams {
+    pub label: String,
+    pub workspace_root: String,
+    #[serde(default)]
+    pub allowed_toolsets: Option<Vec<Toolset>>,
+    #[serde(default)]
+    pub profile: EnvProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ScopedTokenCreateResult {
+    pub token_id: String,
+    pub token: String,
+    pub label: String,
+    pub workspace_root: String,
+    pub allowed_toolsets: Option<Vec<Toolset>>,
+    pub profile: EnvProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ScopedTokenInfoWire {
+    pub token_id: String,
+    pub label: String,
+    pub workspace_root: String,
+    pub allowed_toolsets: Option<Vec<Toolset>>,
+    pub profile: EnvProfile,
+    pub created_at_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ScopedTokensListResult {
+    pub tokens: Vec<ScopedTokenInfoWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ScopedTokenRevokeParams {
+    pub token_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Type)]
+pub struct ScopedTokenRevokeResult {
+    pub revoked: bool,
+}
+
 /// Single-source-of-truth command registration entry.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CommandSpec {
@@ -1574,6 +1756,138 @@ pub fn command_registry() -> Vec<CommandSpec> {
             input_schema: schema_value::<DeployParams>(),
             output_schema: schema_value::<DeployResult>(),
         },
+        CommandSpec {
+            name: "packs.list".to_owned(),
+            summary: "List built-in, installed, and private-registry Domain Packs (`jooy.pack.toml`).".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("packs_list".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "pack ls".to_owned(),
+            input_schema: schema_value::<EmptyParams>(),
+            output_schema: schema_value::<PacksListResult>(),
+        },
+        CommandSpec {
+            name: "pack.install".to_owned(),
+            summary: "Install an external Domain Pack from a local directory or Git URL into `~/.jooy/packs`.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::ExternalSandbox,
+            mcp_tool: Some("pack_install".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "pack install".to_owned(),
+            input_schema: schema_value::<PackInstallParams>(),
+            output_schema: schema_value::<PackInstallResult>(),
+        },
+        CommandSpec {
+            name: "module.add".to_owned(),
+            summary: "Assemble a Feature Module (`payments/stripe`, `catalog/shopify-headless`, etc.) into an application.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("module_add".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "module add".to_owned(),
+            input_schema: schema_value::<ModuleAddParams>(),
+            output_schema: schema_value::<ModuleAddResult>(),
+        },
+        CommandSpec {
+            name: "db.migrate".to_owned(),
+            summary: "Run database schema migrations for an application (`M6-T02`).".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("db_migrate".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "db migrate".to_owned(),
+            input_schema: schema_value::<AppIdParams>(),
+            output_schema: schema_value::<DbActionResult>(),
+        },
+        CommandSpec {
+            name: "db.seed".to_owned(),
+            summary: "Seed sample domain data (e.g. 20 multi-variant SKUs & local media) into the application database.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("db_seed".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "db seed".to_owned(),
+            input_schema: schema_value::<AppIdParams>(),
+            output_schema: schema_value::<DbActionResult>(),
+        },
+        CommandSpec {
+            name: "webhook.trigger".to_owned(),
+            summary: "Deliver a cryptographically-signed simulated webhook (`Stripe`, `Shopify`, or `Generic HMAC`) to a running service.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("webhook_trigger".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "webhook trigger".to_owned(),
+            input_schema: schema_value::<WebhookTriggerParams>(),
+            output_schema: schema_value::<WebhookDeliveryWire>(),
+        },
+        CommandSpec {
+            name: "webhook.logs".to_owned(),
+            summary: "Read recorded local webhook deliveries and HTTP status codes for an application.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Read,
+            mcp_tool: Some("webhook_logs".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "webhook logs".to_owned(),
+            input_schema: schema_value::<WebhookLogsParams>(),
+            output_schema: schema_value::<WebhookLogsResult>(),
+        },
+        CommandSpec {
+            name: "tunnel.open".to_owned(),
+            summary: "Open an on-demand temporary HTTPS public callback tunnel (`CloudflareQuickTunnelProvider`) for a running sandbox service.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::ExternalSandbox,
+            mcp_tool: Some("tunnel_open".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "tunnel open".to_owned(),
+            input_schema: schema_value::<TunnelOpenParams>(),
+            output_schema: schema_value::<TunnelOpenResult>(),
+        },
+        CommandSpec {
+            name: "preview.act".to_owned(),
+            summary: "Run dual-viewport (`1440x900` + `390x844`) transaction funnel & black-box adversarial verification against the live preview.".to_owned(),
+            toolset: Toolset::Integrations,
+            risk: RiskLevel::Write,
+            mcp_tool: Some("preview_act".to_owned()),
+            mcp_exemption_reason: None,
+            cli_subcommand: "preview act".to_owned(),
+            input_schema: schema_value::<PreviewActParams>(),
+            output_schema: schema_value::<PreviewActResult>(),
+        },
+        CommandSpec {
+            name: "token.create".to_owned(),
+            summary: "Mint a workspace-scoped HTTP Bearer token bound to `workspace_root`, `allowed_toolsets`, and `env_profile` (`M6-T06`).".to_owned(),
+            toolset: Toolset::System,
+            risk: RiskLevel::Destructive,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: Scoped HTTP tokens are minted exclusively by administrators via CLI or GUI.".to_owned()),
+            cli_subcommand: "token create".to_owned(),
+            input_schema: schema_value::<ScopedTokenCreateParams>(),
+            output_schema: schema_value::<ScopedTokenCreateResult>(),
+        },
+        CommandSpec {
+            name: "token.list".to_owned(),
+            summary: "List active workspace-scoped HTTP tokens (secret token values are never returned).".to_owned(),
+            toolset: Toolset::System,
+            risk: RiskLevel::Read,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: Scoped HTTP token inventory is restricted to CLI or GUI administrators.".to_owned()),
+            cli_subcommand: "token ls".to_owned(),
+            input_schema: schema_value::<EmptyParams>(),
+            output_schema: schema_value::<ScopedTokensListResult>(),
+        },
+        CommandSpec {
+            name: "token.revoke".to_owned(),
+            summary: "Revoke a workspace-scoped HTTP token by `token_id`.".to_owned(),
+            toolset: Toolset::System,
+            risk: RiskLevel::Write,
+            mcp_tool: None,
+            mcp_exemption_reason: Some("Security exemption: Scoped HTTP tokens are managed exclusively via CLI or GUI.".to_owned()),
+            cli_subcommand: "token revoke".to_owned(),
+            input_schema: schema_value::<ScopedTokenRevokeParams>(),
+            output_schema: schema_value::<ScopedTokenRevokeResult>(),
+        },
     ]
 }
 
@@ -1724,7 +2038,29 @@ pub fn export_typescript_bindings() -> Result<String, String> {
         .register::<GitSyncResult>()
         .register::<DeployTarget>()
         .register::<DeployParams>()
-        .register::<DeployResult>();
+        .register::<DeployResult>()
+        .register::<PackSummaryWire>()
+        .register::<PacksListResult>()
+        .register::<PackInstallParams>()
+        .register::<PackInstallResult>()
+        .register::<ModuleAddParams>()
+        .register::<ModuleAddResult>()
+        .register::<DbActionResult>()
+        .register::<WebhookTriggerParams>()
+        .register::<WebhookDeliveryWire>()
+        .register::<WebhookLogsParams>()
+        .register::<WebhookLogsResult>()
+        .register::<TunnelOpenParams>()
+        .register::<TunnelOpenResult>()
+        .register::<PreviewActParams>()
+        .register::<JourneyStepWire>()
+        .register::<PreviewActResult>()
+        .register::<ScopedTokenCreateParams>()
+        .register::<ScopedTokenCreateResult>()
+        .register::<ScopedTokenInfoWire>()
+        .register::<ScopedTokensListResult>()
+        .register::<ScopedTokenRevokeParams>()
+        .register::<ScopedTokenRevokeResult>();
 
     let exporter = specta_typescript::Typescript::default()
         .header("// @generated by `jooy-types` (specta). Do not edit manually.\n");
@@ -1789,6 +2125,56 @@ pub fn export_reference_markdown() -> String {
     }
 
     md
+}
+
+/// Exports deterministic OpenRPC 1.3 JSON specification from `command_registry()` (`M6-T06`).
+pub fn export_openrpc_json() -> String {
+    let specs = command_registry();
+    let methods: Vec<serde_json::Value> = specs
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "name": s.name,
+                "summary": s.summary,
+                "tags": [{ "name": format!("{:?}", s.toolset).to_ascii_lowercase() }],
+                "params": [{
+                    "name": "params",
+                    "required": true,
+                    "schema": s.input_schema,
+                }],
+                "result": {
+                    "name": "result",
+                    "schema": s.output_schema,
+                }
+            })
+        })
+        .collect();
+
+    let doc = serde_json::json!({
+        "openrpc": "1.3.2",
+        "info": {
+            "title": "Jooy Headless Engine OpenRPC API",
+            "version": format!("{}.{}", CURRENT_PROTOCOL.major, CURRENT_PROTOCOL.minor),
+            "license": { "name": "Apache-2.0" }
+        },
+        "methods": methods,
+    });
+    serde_json::to_string_pretty(&doc).expect("serialize OpenRPC document") + "\n"
+}
+
+/// Generates zero-drift TypeScript SDK method types & bindings for `@jooy/sdk` (`M6-T06`).
+pub fn export_sdk_typescript() -> Result<String, String> {
+    let base_types = export_typescript_bindings()?;
+    let mut out = String::with_capacity(base_types.len() + 2048);
+    out.push_str(&base_types);
+    out.push_str("\nexport const JOOY_OPENRPC_METHODS = [\n");
+    for spec in command_registry() {
+        out.push_str(&format!("  \"{}\",\n", spec.name));
+    }
+    out.push_str(
+        "] as const;\n\nexport type JooyRpcMethod = (typeof JOOY_OPENRPC_METHODS)[number];\n",
+    );
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1864,6 +2250,44 @@ mod tests {
             on_disk,
             generated.replace("\r\n", "\n"),
             "CLI/MCP reference docs drifted! Re-run with JOOY_UPDATE_BINDINGS=1 cargo test -p jooy-types"
+        );
+    }
+
+    #[test]
+    fn ts_unit_03_openrpc_and_sdk_bindings_up_to_date() {
+        let openrpc = export_openrpc_json();
+        let openrpc_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/openrpc.json");
+        let sdk_ts = export_sdk_typescript().expect("export SDK TS");
+        let sdk_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk/src/generated.ts");
+
+        if std::env::var("JOOY_UPDATE_BINDINGS").as_deref() == Ok("1") || !openrpc_path.exists() {
+            if let Some(parent) = openrpc_path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&openrpc_path, &openrpc).unwrap();
+        }
+        if std::env::var("JOOY_UPDATE_BINDINGS").as_deref() == Ok("1") || !sdk_path.exists() {
+            if let Some(parent) = sdk_path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&sdk_path, &sdk_ts).unwrap();
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(&openrpc_path)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            openrpc.replace("\r\n", "\n"),
+            "OpenRPC spec drifted! Re-run with JOOY_UPDATE_BINDINGS=1 cargo test -p jooy-types"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sdk_path)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            sdk_ts.replace("\r\n", "\n"),
+            "SDK TypeScript bindings drifted! Re-run with JOOY_UPDATE_BINDINGS=1 cargo test -p jooy-types"
         );
     }
 }

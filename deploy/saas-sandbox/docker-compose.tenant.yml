@@ -1,0 +1,39 @@
+# Per-tenant containerized SaaS sandbox deployment template (`M6-T06` / `ADR-011`)
+# Usage:
+#   TENANT_ID=acme JOOY_HOST_PORT=17777 docker compose -f deploy/saas-sandbox/docker-compose.tenant.yml up -d
+
+name: jooy-saas-tenant
+
+services:
+  jooy-tenant-sandbox:
+    build:
+      context: ../..
+      dockerfile: deploy/saas-sandbox/Dockerfile
+    image: jooy/tenant-sandbox:0.2
+    user: "10001:10001"
+    read_only: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2.0
+    environment:
+      JOOY_HOME: /data/.jooy
+      JOOY_WORKSPACE: /data/workspace
+      NODE_ENV: development
+    ports:
+      - "127.0.0.1:${JOOY_HOST_PORT:-17777}:7777"
+    volumes:
+      - tenant_data:/data
+    command:
+      - daemon
+      - --foreground
+      - --idle-timeout-secs
+      - "0"
+      - --http
+      - 127.0.0.1:7777
+
+volumes:
+  tenant_data:

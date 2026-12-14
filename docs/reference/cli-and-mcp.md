@@ -2,8 +2,8 @@
 # Jooy CLI & MCP Command Reference
 
 - **Protocol Version**: `1.2`
-- **Registered RPC Commands**: `51`
-- **Exposed MCP Tools**: `40`
+- **Registered RPC Commands**: `63`
+- **Exposed MCP Tools**: `49`
 
 ## Command Matrix
 
@@ -60,3 +60,15 @@
 | `git.sync` | `integrations` | `X-sandbox` | `jooy git sync` | `git_sync` | Inspect Git sync/conflict status or push/pull commits (`system git` first + vendored `git2` fallback). |
 | `deploy.preview` | `integrations` | `X-sandbox` | `jooy deploy` | `deploy_preview` | Run mandatory `bundle-secrets` scan and deploy a Sandbox Preview (Vercel Preview or Docker Compose export). |
 | `deploy.production` | `integrations` | `X-live` | `jooy deploy --prod` | `deploy_production` | Run mandatory `bundle-secrets` scan and deploy to Production (`X-live`, always requires human approval). |
+| `packs.list` | `integrations` | `R` | `jooy pack ls` | `packs_list` | List built-in, installed, and private-registry Domain Packs (`jooy.pack.toml`). |
+| `pack.install` | `integrations` | `X-sandbox` | `jooy pack install` | `pack_install` | Install an external Domain Pack from a local directory or Git URL into `~/.jooy/packs`. |
+| `module.add` | `integrations` | `W` | `jooy module add` | `module_add` | Assemble a Feature Module (`payments/stripe`, `catalog/shopify-headless`, etc.) into an application. |
+| `db.migrate` | `integrations` | `W` | `jooy db migrate` | `db_migrate` | Run database schema migrations for an application (`M6-T02`). |
+| `db.seed` | `integrations` | `W` | `jooy db seed` | `db_seed` | Seed sample domain data (e.g. 20 multi-variant SKUs & local media) into the application database. |
+| `webhook.trigger` | `integrations` | `W` | `jooy webhook trigger` | `webhook_trigger` | Deliver a cryptographically-signed simulated webhook (`Stripe`, `Shopify`, or `Generic HMAC`) to a running service. |
+| `webhook.logs` | `integrations` | `R` | `jooy webhook logs` | `webhook_logs` | Read recorded local webhook deliveries and HTTP status codes for an application. |
+| `tunnel.open` | `integrations` | `X-sandbox` | `jooy tunnel open` | `tunnel_open` | Open an on-demand temporary HTTPS public callback tunnel (`CloudflareQuickTunnelProvider`) for a running sandbox service. |
+| `preview.act` | `integrations` | `W` | `jooy preview act` | `preview_act` | Run dual-viewport (`1440x900` + `390x844`) transaction funnel & black-box adversarial verification against the live preview. |
+| `token.create` | `system` | `D` | `jooy token create` | *Exempt*: Security exemption: Scoped HTTP tokens are minted exclusively by administrators via CLI or GUI. | Mint a workspace-scoped HTTP Bearer token bound to `workspace_root`, `allowed_toolsets`, and `env_profile` (`M6-T06`). |
+| `token.list` | `system` | `R` | `jooy token ls` | *Exempt*: Security exemption: Scoped HTTP token inventory is restricted to CLI or GUI administrators. | List active workspace-scoped HTTP tokens (secret token values are never returned). |
+| `token.revoke` | `system` | `W` | `jooy token revoke` | *Exempt*: Security exemption: Scoped HTTP tokens are managed exclusively via CLI or GUI. | Revoke a workspace-scoped HTTP token by `token_id`. |

@@ -425,6 +425,7 @@ pub async fn start_preview_proxy(
             &format!("{LOCAL_STORAGE_PREFIX}/{{*key}}"),
             axum::routing::get(serve_local_storage),
         )
+        .route("/storage/{*key}", axum::routing::get(serve_local_storage))
         .fallback(proxy_handler)
         .with_state(state);
 

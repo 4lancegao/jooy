@@ -269,7 +269,20 @@ interface DynamicToolCandidate {
   label: string;
   description: string;
   parameters: unknown;
+  /** Only register when `.jooy/app.toml` declares `[[webhooks]]` or `pack =` (`M3-T03` + `M6-T03`). */
+  requiresCommerceOrWebhooks?: boolean;
   buildParams: (appId: string, input: Record<string, unknown>) => Record<string, unknown>;
+}
+
+function appManifestHasCommerceOrWebhooks(cwd: string): boolean {
+  try {
+    const manifestPath = path.join(cwd, ".jooy", "app.toml");
+    if (!fs.existsSync(manifestPath)) return false;
+    const raw = fs.readFileSync(manifestPath, "utf8");
+    return raw.includes("[[webhooks]]") || /^\s*pack\s*=/m.test(raw);
+  } catch {
+    return false;
+  }
 }
 
 const DYNAMIC_TOOL_CANDIDATES: DynamicToolCandidate[] = [
@@ -377,20 +390,41 @@ const DYNAMIC_TOOL_CANDIDATES: DynamicToolCandidate[] = [
       profile: "sandbox",
     }),
   },
-  // M6 reservation: only dynamically registered once `webhook.trigger` is active in the daemon (`M3-T03` zero dead tools)!
+  // Domain-aware webhook tools: registered only when active in the daemon AND the current app
+  // declares `[[webhooks]]` or `pack =` in `.jooy/app.toml` (`M3-T03` + `M6-T03` zero irrelevant tools)!
   {
     rpcCommand: "webhook.trigger",
     toolName: "jooy_webhook_trigger",
     label: "Jooy Signed Webhook Simulator",
-    description: "Send a signed sandbox webhook event (e.g. Stripe `checkout.session.completed`).",
+    description:
+      "Send a cryptographically signed sandbox webhook event (e.g. Stripe `checkout.session.completed` or Shopify `orders/paid`).",
+    requiresCommerceOrWebhooks: true,
     parameters: Type.Object({
       provider: Type.String(),
       event_type: Type.String(),
+      event_id: Type.Optional(Type.String()),
+      payload_json: Type.Optional(Type.String()),
     }),
     buildParams: (appId, input) => ({
       app_id: appId,
       provider: input.provider,
       event_type: input.event_type,
+      event_id: typeof input.event_id === "string" ? input.event_id : undefined,
+      payload_json: typeof input.payload_json === "string" ? input.payload_json : undefined,
+    }),
+  },
+  {
+    rpcCommand: "webhook.logs",
+    toolName: "jooy_webhook_logs",
+    label: "Jooy Webhook Delivery Logs",
+    description: "Inspect recent sandbox webhook delivery HTTP status codes, latencies, and payloads.",
+    requiresCommerceOrWebhooks: true,
+    parameters: Type.Object({
+      limit: Type.Optional(Type.Number()),
+    }),
+    buildParams: (appId, input) => ({
+      app_id: appId,
+      limit: typeof input.limit === "number" ? input.limit : 25,
     }),
   },
 ];
@@ -532,8 +566,12 @@ export default async function jooyPiExtension(pi: PiExtensionApiSubset): Promise
       // If daemon was not reachable during standalone unit smoke, skip daemon-backed tools cleanly.
     }
 
+    const hasWebhooksOrPack = appManifestHasCommerceOrWebhooks(process.cwd());
     for (const candidate of DYNAMIC_TOOL_CANDIDATES) {
       if (!activeCommands.has(candidate.rpcCommand)) {
+        continue;
+      }
+      if (candidate.requiresCommerceOrWebhooks && !hasWebhooksOrPack) {
         continue;
       }
       pi.registerTool({

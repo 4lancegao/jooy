@@ -13,8 +13,10 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use jooy_integrations::{
-    AppContext, CheckProvider, ComposeExportReport, ComposeServiceInput, DatabaseProvider,
-    DiagnosticProblem, DockerComposeExporter, SqliteLocalDatabaseProvider, StateSnapshotRef,
+    AppContext, CheckProvider, CloudflareQuickTunnelProvider, ComposeExportReport,
+    ComposeServiceInput, DatabaseProvider, DiagnosticProblem, DockerComposeExporter,
+    GenericHmacWebhookSimulator, ShopifyWebhookSimulator, SqliteLocalDatabaseProvider,
+    StateSnapshotRef, StripeWebhookSimulator, TunnelProvider, WebhookSimulator,
 };
 use jooy_preview::{
     CompactDomSnapshot, extract_compact_dom_snapshot,
@@ -31,15 +33,21 @@ use url::Url;
 
 pub mod apps;
 pub mod checks;
+pub mod commerce_checks;
 pub mod db;
 pub mod fs_sandbox;
 pub mod manifest;
+pub mod packs;
 pub mod runner;
 pub mod templates;
 pub mod vcs;
 
 use apps::AppManager;
 use checks::{BundleSecretsCheckProvider, CheckRegistry};
+use commerce_checks::{
+    CommerceJourneyReport, CommerceSecurityCheckProvider, SeoJsonLdCheckProvider,
+    execute_commerce_funnel_journey, is_commerce_enabled_manifest,
+};
 use db::{AppRecord, CoreDb};
 use manifest::AppManifest;
 use runner::{AppRuntimeStatus, LogFilter, LogReadBatch, ServiceRunner, secret_scope_key};
@@ -70,6 +78,18 @@ pub struct ComponentSelectionInfo {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookDeliveryLogItem {
+    pub event_id: String,
+    pub provider: String,
+    pub event_type: String,
+    pub target_url: String,
+    pub status_code: u16,
+    pub duration_ms: u64,
+    pub response_preview: String,
+    pub timestamp_ms: i64,
+}
+
 /// Unified domain facade coordinating persistence, runtime secrets, multi-service execution,
 /// version control, preview snapshots/screenshots, and static checks.
 #[derive(Clone)]
@@ -81,6 +101,7 @@ pub struct CoreEngine {
     secrets: SecretStore,
     redactor: SecretRedactor,
     selections: Arc<Mutex<HashMap<String, ComponentSelectionInfo>>>,
+    webhook_logs: Arc<Mutex<HashMap<String, Vec<WebhookDeliveryLogItem>>>>,
 }
 
 impl CoreEngine {
@@ -100,6 +121,7 @@ impl CoreEngine {
             secrets,
             redactor,
             selections: Arc::new(Mutex::new(HashMap::new())),
+            webhook_logs: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -183,17 +205,351 @@ impl CoreEngine {
     }
 
     pub async fn check_problems(&self, id_or_slug: &str) -> Result<Vec<DiagnosticProblem>> {
-        let (rec, _) = self.apps.get_app(id_or_slug)?;
+        let (rec, manifest) = self.apps.get_app(id_or_slug)?;
         let node = detect_node_runtime(&self.jooy_home, None)
             .await
             .map(|r| r.node_bin);
-        let registry = CheckRegistry::with_builtins(node);
+        let mut registry = CheckRegistry::with_builtins(node);
+
+        if is_commerce_enabled_manifest(&manifest) {
+            let rt = self.runner.status(&rec.id).await;
+            let live_sf = rt.primary_preview_url.clone();
+            let live_api = rt
+                .services
+                .iter()
+                .find(|s| s.name == "api" || s.preview_role == "api")
+                .and_then(|s| s.upstream_port)
+                .map(|p| format!("http://127.0.0.1:{p}"))
+                .or_else(|| live_sf.clone());
+            let wh_secret = self.resolve_app_env_or_default(
+                &rec.id,
+                &manifest,
+                "STRIPE_WEBHOOK_SECRET",
+                EnvProfile::Sandbox,
+                "jooy_sandbox_stripe_hmac",
+            );
+
+            registry.register(Arc::new(SeoJsonLdCheckProvider {
+                live_storefront_url: live_sf.clone(),
+            }));
+            registry.register(Arc::new(CommerceSecurityCheckProvider {
+                live_storefront_url: live_sf,
+                live_api_url: live_api,
+                stripe_webhook_secret: wh_secret,
+            }));
+        }
+
         registry
             .run_all(&AppContext {
                 app_id: rec.id,
                 root_dir: rec.path,
             })
             .await
+    }
+
+    pub fn resolve_app_env_or_default(
+        &self,
+        app_id: &str,
+        manifest: &AppManifest,
+        key: &str,
+        profile: EnvProfile,
+        fallback: &str,
+    ) -> String {
+        let scope = secret_scope_key(app_id, profile);
+        if let Ok(Some(val)) = self.secrets.get(&scope, key)
+            && !val.trim().is_empty()
+        {
+            return val;
+        }
+        manifest
+            .env
+            .get(key)
+            .and_then(|c| c.default.clone())
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    /// Triggers a cryptographically-signed local sandbox webhook (`Stripe`, `Shopify`, or `Generic HMAC`)
+    /// against the running application service and records the delivery report (`M6-T03` / `TS-E2E-08`).
+    pub async fn trigger_webhook(
+        &self,
+        id_or_slug: &str,
+        provider: &str,
+        event_type: &str,
+        event_id: Option<&str>,
+        payload_overrides: Option<serde_json::Value>,
+    ) -> Result<WebhookDeliveryLogItem> {
+        let (rec, manifest) = self.apps.get_app(id_or_slug)?;
+        let rt = self.runner.status(&rec.id).await;
+        if !rt.running {
+            bail!(
+                "APP_NOT_RUNNING: application '{}' is not running; start it with `jooy run {}` before triggering webhooks",
+                rec.slug,
+                rec.slug
+            );
+        }
+
+        let prov_norm = provider.trim().to_ascii_lowercase();
+        let declared_wh = manifest.webhooks.iter().find(|w| {
+            w.provider.eq_ignore_ascii_case(&prov_norm) || w.name.eq_ignore_ascii_case(&prov_norm)
+        });
+
+        let (service_name, wh_path) = match declared_wh {
+            Some(w) => (w.service.as_str(), w.path.as_str()),
+            None => (
+                "api",
+                match prov_norm.as_str() {
+                    "shopify" => "/webhooks/shopify",
+                    _ => "/webhooks/stripe",
+                },
+            ),
+        };
+
+        let base_origin = rt
+            .services
+            .iter()
+            .find(|s| s.name == service_name)
+            .and_then(|s| s.upstream_port)
+            .map(|p| format!("http://127.0.0.1:{p}"))
+            .or_else(|| {
+                rt.services
+                    .iter()
+                    .find_map(|s| s.upstream_port.map(|p| format!("http://127.0.0.1:{p}")))
+            })
+            .or(rt.primary_preview_url)
+            .ok_or_else(|| anyhow::anyhow!("APP_NOT_RUNNING: no active HTTP service port found"))?;
+
+        let target_str = format!(
+            "{}/{}",
+            base_origin.trim_end_matches('/'),
+            wh_path.trim_start_matches('/')
+        );
+        let target_url = Url::parse(&target_str)?;
+
+        let mut overrides = match payload_overrides {
+            Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+            _ => serde_json::json!({}),
+        };
+        if let Some(eid) = event_id
+            && !eid.trim().is_empty()
+            && let Some(obj) = overrides.as_object_mut()
+        {
+            obj.insert(
+                "event_id".to_owned(),
+                serde_json::Value::String(eid.trim().to_owned()),
+            );
+        }
+
+        let report = match prov_norm.as_str() {
+            "stripe" => {
+                let secret = self.resolve_app_env_or_default(
+                    &rec.id,
+                    &manifest,
+                    "STRIPE_WEBHOOK_SECRET",
+                    EnvProfile::Sandbox,
+                    "jooy_sandbox_stripe_hmac",
+                );
+                StripeWebhookSimulator::default()
+                    .trigger(&target_url, event_type, overrides, &secret)
+                    .await?
+            }
+            "shopify" => {
+                let secret = self.resolve_app_env_or_default(
+                    &rec.id,
+                    &manifest,
+                    "SHOPIFY_WEBHOOK_SECRET",
+                    EnvProfile::Sandbox,
+                    "jooy_sandbox_shopify_hmac",
+                );
+                ShopifyWebhookSimulator::default()
+                    .trigger(&target_url, event_type, overrides, &secret)
+                    .await?
+            }
+            _ => {
+                let secret = self.resolve_app_env_or_default(
+                    &rec.id,
+                    &manifest,
+                    "WEBHOOK_SECRET",
+                    EnvProfile::Sandbox,
+                    "whsec_jooy_generic_secret",
+                );
+                GenericHmacWebhookSimulator::default()
+                    .trigger(&target_url, event_type, overrides, &secret)
+                    .await?
+            }
+        };
+
+        let item = WebhookDeliveryLogItem {
+            event_id: report.event_id,
+            provider: prov_norm,
+            event_type: event_type.to_owned(),
+            target_url: target_str,
+            status_code: report.status_code,
+            duration_ms: report.duration_ms,
+            response_preview: report.response_preview,
+            timestamp_ms: db::now_ms(),
+        };
+
+        self.runner.logs_for_app(&rec.id).push(
+            service_name,
+            "webhook",
+            if (200..300).contains(&item.status_code) {
+                "info"
+            } else {
+                "error"
+            },
+            &format!(
+                "[JOOY:WEBHOOK] {} {} ({}) -> HTTP {} ({}ms)",
+                item.provider, item.event_type, item.event_id, item.status_code, item.duration_ms
+            ),
+        );
+
+        let mut guard = self.webhook_logs.lock().unwrap();
+        let entries = guard.entry(rec.id).or_default();
+        entries.push(item.clone());
+        if entries.len() > 500 {
+            let drain_cnt = entries.len() - 500;
+            entries.drain(0..drain_cnt);
+        }
+        Ok(item)
+    }
+
+    pub fn list_webhook_logs(
+        &self,
+        id_or_slug: &str,
+        limit: usize,
+    ) -> Result<(String, Vec<WebhookDeliveryLogItem>)> {
+        let (rec, _) = self.apps.get_app(id_or_slug)?;
+        let guard = self.webhook_logs.lock().unwrap();
+        let items = guard
+            .get(&rec.id)
+            .map(|v| {
+                let take_n = limit.min(v.len());
+                v[v.len() - take_n..].to_vec()
+            })
+            .unwrap_or_default();
+        Ok((rec.id, items))
+    }
+
+    /// Runs `db_migrate` or `db_seed` (`jooy db migrate|seed <app>`) (`M6-T02`).
+    pub async fn run_database_lifecycle(&self, id_or_slug: &str, action: &str) -> Result<String> {
+        let (rec, manifest) = self.apps.get_app(id_or_slug)?;
+        let app_dir = PathBuf::from(&rec.path);
+        let currency = self.resolve_app_env_or_default(
+            &rec.id,
+            &manifest,
+            "NEXT_PUBLIC_STORE_CURRENCY",
+            EnvProfile::Sandbox,
+            "USD",
+        );
+
+        match action {
+            "migrate" => {
+                packs::migrate_commerce_database_native(&app_dir)?;
+                Ok(format!("Database schema migrated for '{}'", rec.slug))
+            }
+            "seed" => {
+                let count = packs::seed_commerce_database_native(&app_dir, &currency)?;
+                Ok(format!(
+                    "Seeded {count} multi-variant SKUs ({currency}) and local product media for '{}'",
+                    rec.slug
+                ))
+            }
+            other => bail!(
+                "INVALID_DB_ACTION: unsupported db action '{other}' (expected 'migrate' or 'seed')"
+            ),
+        }
+    }
+
+    /// Opens an temporary HTTPS sandbox tunnel (`CloudflareQuickTunnelProvider`) for a running service (`M6-T04`).
+    pub async fn open_sandbox_tunnel(
+        &self,
+        id_or_slug: &str,
+        service_name: Option<&str>,
+    ) -> Result<(String, u16, String)> {
+        let (rec, _) = self.apps.get_app(id_or_slug)?;
+        let rt = self.runner.status(&rec.id).await;
+        if !rt.running {
+            bail!(
+                "APP_NOT_RUNNING: application '{}' must be running before opening a public tunnel",
+                rec.slug
+            );
+        }
+        let svc = if let Some(target) = service_name {
+            rt.services
+                .iter()
+                .find(|s| s.name == target)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("SERVICE_NOT_FOUND: service '{target}' not running")
+                })?
+        } else {
+            rt.services
+                .iter()
+                .find(|s| s.preview_role == "primary")
+                .or_else(|| rt.services.first())
+                .ok_or_else(|| anyhow::anyhow!("APP_NOT_RUNNING: no active service"))?
+        };
+
+        let local_port = svc
+            .preview_url
+            .as_deref()
+            .and_then(|u| Url::parse(u).ok())
+            .and_then(|u| u.port())
+            .or(svc.upstream_port)
+            .ok_or_else(|| {
+                anyhow::anyhow!("SERVICE_NO_PORT: service '{}' has no HTTP port", svc.name)
+            })?;
+
+        let provider = CloudflareQuickTunnelProvider::default();
+        let public_url = provider.open_tunnel(local_port).await?;
+        Ok((svc.name.clone(), local_port, public_url.to_string()))
+    }
+
+    /// Executes the Dual-Viewport Commerce Funnel & Adversarial Smoke Test (`preview.act`) (`M6-T05` / `TS-E2E-08`).
+    pub async fn run_preview_journey(&self, id_or_slug: &str) -> Result<CommerceJourneyReport> {
+        let (rec, manifest) = self.apps.get_app(id_or_slug)?;
+        let rt = self.runner.status(&rec.id).await;
+        let sf_url = rt.primary_preview_url.clone().ok_or_else(|| {
+            anyhow::anyhow!(
+                "APP_NOT_RUNNING: application '{}' must be running (`jooy run {} --wait-ready`) before `preview.act`",
+                rec.slug,
+                rec.slug
+            )
+        })?;
+        let adm_url = rt
+            .services
+            .iter()
+            .find(|s| s.name == "admin" || s.preview_role == "secondary")
+            .and_then(|s| s.preview_url.clone());
+        let api_url = rt
+            .services
+            .iter()
+            .find(|s| s.name == "api" || s.preview_role == "api")
+            .and_then(|s| s.upstream_port)
+            .map(|p| format!("http://127.0.0.1:{p}"))
+            .unwrap_or_else(|| sf_url.clone());
+        let wh_secret = self.resolve_app_env_or_default(
+            &rec.id,
+            &manifest,
+            "STRIPE_WEBHOOK_SECRET",
+            EnvProfile::Sandbox,
+            "jooy_sandbox_stripe_hmac",
+        );
+        let admin_pw = self.resolve_app_env_or_default(
+            &rec.id,
+            &manifest,
+            "ADMIN_DEMO_PASSWORD",
+            EnvProfile::Sandbox,
+            "jooy-merchant-demo",
+        );
+
+        execute_commerce_funnel_journey(
+            &sf_url,
+            adm_url.as_deref(),
+            &api_url,
+            &wh_secret,
+            &admin_pw,
+        )
+        .await
     }
 
     /// Mandatory pre-deploy gate (`M5-T03` / `TS-E2E-07`): scans source and built client bundles

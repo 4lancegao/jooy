@@ -497,6 +497,7 @@ fn ts_int_12_extension_dynamic_tools_path_guardrail_ask_mode_and_gui_disconnect_
                     name: "Guardrail App".to_owned(),
                     slug: None,
                     template: Some("minimal-node".to_owned()),
+                    ..Default::default()
                 },
             )
             .await
@@ -733,6 +734,7 @@ fn ts_e2e_05_hybrid_timeline_pi_plus_external_agent_revert_and_fork() {
                     name: "Hybrid Store".to_owned(),
                     slug: None,
                     template: Some("minimal-node".to_owned()),
+                    ..Default::default()
                 },
             )
             .await

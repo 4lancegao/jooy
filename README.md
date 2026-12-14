@@ -8,9 +8,9 @@
 1. **Agent 一等公民**：所有能力同时暴露为 **GUI / `jooy` CLI / `jooy mcp`**，Claude Code、Codex、Cursor、Gemini CLI 等外部 Agent 可直接调用，也可完全 Headless 运行。
 2. **内置开源 `pi`，全模型开放**：内置 MIT 开源编码引擎 [`pi`](https://github.com/earendil-works/pi)（不绑定任何闭源 Agent），原生支持 20+ 云端 Provider、主流订阅登录以及本地 Ollama / LM Studio / vLLM 离线运行。
 3. **macOS · Linux · Windows 真开箱即用**：内置托管运行时（`jooy-runtime`）与 `git2`，全新裸机无需手工安装 Node、pnpm、Git 或 Chrome 即可开箱跑通，并提供全离线完整安装包（Full Bundle）。
-4. **面向电商等复杂全栈场景可扩展**：核心原生支持多服务编排（`storefront` + `admin` + `api`）、代码与数据库快照联动回滚、本地签名 Webhook 模拟、`sandbox`/`live` 资金与密钥隔离以及可插拔 **Domain Pack**。
+4. **面向电商与企业级 SaaS 场景开箱可扩展**：官方内置 `ecommerce-starter` 四服务电商 Domain Pack（`storefront` + `admin` + `api` + `worker`，20 个整数分制多规格 SKU 与本地对象存储图片）、代码与数据库快照联动回滚、Stripe/Shopify 加密签名 Webhook 模拟器与幂等压测、SEO/JSON-LD 与价格篡改对抗质量门禁，以及多工作区 Scoped HTTP Token + `@jooy/sdk` TypeScript SDK 与容器化多租户隔离参考模板。
 
-> 🚀 当前状态：**v0.1.0（M0–M5 全部完成并通过 macOS / Linux / Windows 三平台 CI 与裸机断网 OOTB 总验收）**，下一步为 v0.2（M6 · 电商 Domain Pack 参考落地与企业扩展包）。完整文档入口见 [docs/README.md](./docs/README.md)，零漂移生成的 CLI & MCP 命令手册见 [docs/reference/cli-and-mcp.md](./docs/reference/cli-and-mcp.md)。
+> 🚀 当前状态：**v0.2.0（M0–M6 全里程碑 62 项工程任务全部完成，并通过 macOS / Linux / Windows 三平台 CI、裸机断网 OOTB 验收与电商对抗压测）**。完整文档入口见 [docs/README.md](./docs/README.md)，零漂移生成的 CLI & MCP 命令手册见 [docs/reference/cli-and-mcp.md](./docs/reference/cli-and-mcp.md)，OpenRPC 1.3.2 规范见 [docs/reference/openrpc.json](./docs/reference/openrpc.json)。
 
 ## 快速安装 CLI（macOS / Linux / Windows）
 
@@ -22,6 +22,22 @@ curl -fsSL https://raw.githubusercontent.com/4lancegao/jooy/main/scripts/install
 ```powershell
 # Windows PowerShell
 irm https://raw.githubusercontent.com/4lancegao/jooy/main/scripts/install.ps1 | iex
+```
+
+## 电商 Domain Pack 与多租户 SDK 快速上手（v0.2）
+
+```bash
+# 1. 一键创建四服务全栈电商旗舰店（storefront + admin + api + worker + 20 SKU）
+jooy app create "Aurora Flagship" --slug aurora-shop --pack ecommerce-starter --param currency=USD
+
+# 2. 按拓扑顺序启动全部服务并执行双视口（桌面 + 移动）购买漏斗与双倍签名 Webhook 幂等压测
+jooy run aurora-shop --wait-ready
+jooy preview act aurora-shop
+jooy webhook trigger aurora-shop checkout.session.completed --provider stripe
+jooy check aurora-shop
+
+# 3. 为企业多工作区或外部编排器签发 Scoped HTTP Token（配合 packages/sdk 使用，跨工作区 100% 403 隔离）
+jooy token create --label merchant-alpha --workspace ./tenants/alpha --profile sandbox
 ```
 
 ## 文档总览

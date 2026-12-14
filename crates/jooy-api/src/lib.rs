@@ -2,15 +2,16 @@
 //! `PolicyEngine` + `ConsentBroker` enforcement, real-time `DaemonEventBus` (IPC `events.stream`
 //! + HTTP `/events` SSE), `jooy_agent_host::AgentHost` (`M3-T08`), and anti-DNS-rebinding HTTP middleware (`M2-T01` / `M2-T02`).
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -19,10 +20,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
 use jooy_agent_host::{AgentConsentBridge, AgentEventSink, AgentHost, JsonlFrameDecoder};
+use jooy_core::apps::AppManager;
 use jooy_core::db::now_ms;
 use jooy_core::fs_sandbox::{
     add_dependencies_safely, delete_sandboxed_file, edit_sandboxed_file, list_sandboxed_files,
     read_sandboxed_file, rename_sandboxed_file, search_sandboxed_code, write_sandboxed_file,
+};
+use jooy_core::packs::{
+    assemble_feature_module, install_pack_from_source, list_available_packs,
+    register_private_pack_source,
 };
 use jooy_core::runner::{AppRuntimeStatus, LogFilter};
 use jooy_core::templates::builtin_templates;
@@ -40,24 +46,29 @@ use jooy_types::{
     AppImportParams, AppRunParams, AppStatusResult, AppStopResult, AppsListResult,
     CURRENT_PROTOCOL, ChatSendParams, ChatsListResult, ClientRole, CodeSearchMatchWire,
     CodeSearchParams, CodeSearchResult, CommitInfoWire, ComponentSelectionWire, ConsentListResult,
-    ConsentRespondParams, ConsentRespondResult, DaemonDiscovery, DaemonEventWire, DeployParams,
-    DeployResult, DeployTarget, DepsAddParams, DepsAddResult, DiagnosticProblemWire,
+    ConsentRespondParams, ConsentRespondResult, DaemonDiscovery, DaemonEventWire, DbActionResult,
+    DeployParams, DeployResult, DeployTarget, DepsAddParams, DepsAddResult, DiagnosticProblemWire,
     DoctorCheckWire, DoctorParams, DoctorResult, DomNodeWire, EnvProfile, EnvSchemaParams,
     EnvSchemaResult, EnvSetSecretParams, EnvSetSecretResult, FileDeleteParams, FileDeleteResult,
     FileEditParams, FileEditResult, FileEntryWire, FileReadParams, FileReadResult,
     FileRenameParams, FileRenameResult, FileWriteParams, FileWriteResult, FilesListParams,
     FilesListResult, GitBranchParams, GitBranchResult, GitRemoteConnectParams,
     GitRemoteConnectResult, GitSyncAction, GitSyncParams, GitSyncResult, HandshakeParams,
-    HandshakeResult, LogEntryWire, LogsReadParams, LogsReadResult, ModelSetKeyParams,
-    ModelSetKeyResult, ModelsListResult, PingParams, PingResult, PolicyDecision, PolicyListResult,
-    PolicyResetResult, PolicySetParams, PolicySetResult, PreviewScreenshotParams,
-    PreviewScreenshotResult, PreviewSelectionGetResult, PreviewSelectionSetParams,
-    PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult, RiskLevel, RpcRequest,
-    RpcResponse, ServiceRuntimeWire, ShutdownResult, SystemInfoResult, TemplateSummary,
-    TemplatesListResult, TurnIdParams, VaultUnlockParams, VaultUnlockResult,
-    VersionCheckpointParams, VersionCheckpointResult, VersionCompatibility, VersionDiffParams,
-    VersionDiffResult, VersionRevertParams, VersionRevertResult, VersionsListParams,
-    VersionsListResult, command_registry,
+    HandshakeResult, JourneyStepWire, LogEntryWire, LogsReadParams, LogsReadResult,
+    ModelSetKeyParams, ModelSetKeyResult, ModelsListResult, ModuleAddParams, ModuleAddResult,
+    PackInstallParams, PackInstallResult, PackSummaryWire, PacksListResult, PingParams, PingResult,
+    PolicyDecision, PolicyListResult, PolicyResetResult, PolicySetParams, PolicySetResult,
+    PreviewActParams, PreviewActResult, PreviewScreenshotParams, PreviewScreenshotResult,
+    PreviewSelectionGetResult, PreviewSelectionSetParams, PreviewSnapshotParams,
+    PreviewSnapshotResult, ProblemsCheckResult, RiskLevel, RpcRequest, RpcResponse,
+    ScopedTokenCreateParams, ScopedTokenCreateResult, ScopedTokenInfoWire, ScopedTokenRevokeParams,
+    ScopedTokenRevokeResult, ScopedTokensListResult, ServiceRuntimeWire, ShutdownResult,
+    SystemInfoResult, TemplateSummary, TemplatesListResult, Toolset, TunnelOpenParams,
+    TunnelOpenResult, TurnIdParams, VaultUnlockParams, VaultUnlockResult, VersionCheckpointParams,
+    VersionCheckpointResult, VersionCompatibility, VersionDiffParams, VersionDiffResult,
+    VersionRevertParams, VersionRevertResult, VersionsListParams, VersionsListResult,
+    WebhookDeliveryWire, WebhookLogsParams, WebhookLogsResult, WebhookTriggerParams,
+    command_registry,
 };
 use rand::Rng;
 use serde::de::DeserializeOwned;
@@ -159,11 +170,23 @@ impl DaemonHandle {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ScopedTokenRecord {
+    pub token_id: String,
+    pub token: String,
+    pub label: String,
+    pub workspace_root: PathBuf,
+    pub allowed_toolsets: Option<Vec<Toolset>>,
+    pub profile: EnvProfile,
+    pub created_at_ms: i64,
+}
+
 struct DaemonShared {
     cfg_jooy_home: PathBuf,
     cfg_ipc_endpoint: String,
     privileged_gui_token: Option<String>,
     client_token: String,
+    scoped_tokens: StdMutex<HashMap<String, ScopedTokenRecord>>,
     engine: CoreEngine,
     policy: PolicyEngine,
     consent: ConsentBroker,
@@ -178,6 +201,15 @@ impl DaemonShared {
     fn touch_activity(&self) {
         self.last_activity_ms
             .store(now_unix_ms() as u64, Ordering::Relaxed);
+    }
+
+    fn find_scoped_token(&self, bearer_tok: &str) -> Option<ScopedTokenRecord> {
+        self.scoped_tokens
+            .lock()
+            .unwrap()
+            .values()
+            .find(|rec| rec.token == bearer_tok)
+            .cloned()
     }
 }
 
@@ -289,6 +321,7 @@ where
         cfg_ipc_endpoint: cfg.ipc_endpoint.clone(),
         privileged_gui_token: cfg.privileged_gui_token.clone(),
         client_token: client_token.clone(),
+        scoped_tokens: StdMutex::new(HashMap::new()),
         engine,
         policy,
         consent,
@@ -458,7 +491,7 @@ fn is_allowed_origin_header(raw_origin: &str) -> bool {
 
 async fn anti_rebinding_and_bearer_guard(
     State(shared): State<Arc<DaemonShared>>,
-    req: Request<axum::body::Body>,
+    mut req: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
     let headers: &HeaderMap = req.headers();
@@ -489,12 +522,13 @@ async fn anti_rebinding_and_bearer_guard(
         }
     }
 
-    // 3. Bearer token verification (`401 Unauthorized` if missing or invalid) (`TS-INT-01`)!
+    // 3. Bearer token verification (`401 Unauthorized` if missing or invalid) (`TS-INT-01`, `TS-E2E-06`)!
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        .map(str::trim);
+        .map(str::trim)
+        .map(str::to_owned);
 
     let Some(tok) = bearer else {
         return (StatusCode::UNAUTHORIZED, "missing Bearer token").into_response();
@@ -506,7 +540,19 @@ async fn anti_rebinding_and_bearer_guard(
         .as_deref()
         .is_some_and(|gt| gt == tok);
 
-    if !valid_client && !valid_gui {
+    if valid_client || valid_gui {
+        req.extensions_mut().insert(None::<ScopedTokenRecord>);
+    } else if let Some(scoped) = shared.find_scoped_token(&tok) {
+        // Scoped HTTP tokens are strictly confined to `/rpc` and `/events` where workspace boundaries apply.
+        if req.uri().path().starts_with("/mcp") {
+            return (
+                StatusCode::FORBIDDEN,
+                "WORKSPACE_SCOPE_FORBIDDEN: Scoped HTTP tokens cannot access global /mcp; use /rpc or /events",
+            )
+                .into_response();
+        }
+        req.extensions_mut().insert(Some(scoped));
+    } else {
         return (StatusCode::UNAUTHORIZED, "invalid Bearer token").into_response();
     }
 
@@ -514,11 +560,48 @@ async fn anti_rebinding_and_bearer_guard(
     next.run(req).await
 }
 
+fn normalize_canonical_for_scope(p: &Path) -> PathBuf {
+    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    #[cfg(windows)]
+    {
+        let s = c.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\")
+            && !stripped.starts_with(r"UNC\")
+        {
+            return PathBuf::from(stripped.to_ascii_lowercase());
+        }
+        PathBuf::from(s.to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        c
+    }
+}
+
+fn is_path_within_scoped_workspace(candidate: &Path, workspace_root: &Path) -> bool {
+    let norm_cand = normalize_canonical_for_scope(candidate);
+    let norm_ws = normalize_canonical_for_scope(workspace_root);
+    norm_cand == norm_ws || norm_cand.starts_with(&norm_ws)
+}
+
+fn forbidden_scope_response(req_id: String, key: &str, msg: impl Into<String>) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(RpcResponse::err(req_id, -32003, key, msg, None)),
+    )
+        .into_response()
+}
+
 async fn http_rpc_handler(
     State(shared): State<Arc<DaemonShared>>,
+    Extension(scoped_opt): Extension<Option<ScopedTokenRecord>>,
     headers: HeaderMap,
     Json(req): Json<RpcRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    if let Some(scoped) = scoped_opt {
+        return Box::pin(handle_scoped_http_rpc(&shared, scoped, req)).await;
+    }
+
     let client_name = headers
         .get("x-jooy-client")
         .and_then(|v| v.to_str().ok())
@@ -531,32 +614,278 @@ async fn http_rpc_handler(
         req,
     ))
     .await;
-    Json(resp)
+    Json(resp).into_response()
+}
+
+/// Enforces strict Multi-Workspace Scoped HTTP Token isolation (`M6-T06` / `TS-E2E-06`):
+/// Cross-workspace enumeration, inspection, file read/write, run/stop, webhook trigger, or turn access
+/// 100% returns HTTP `403 Forbidden`!
+async fn handle_scoped_http_rpc(
+    shared: &DaemonShared,
+    scoped: ScopedTokenRecord,
+    req: RpcRequest,
+) -> Response {
+    // 1. Block global / administrative methods unconditionally (`403`)
+    if matches!(
+        req.method.as_str(),
+        "token.create"
+            | "token.list"
+            | "token.revoke"
+            | "policy.list"
+            | "policy.set"
+            | "policy.reset"
+            | "consent.list"
+            | "consent.respond"
+            | "models.set_key"
+            | "vault.unlock"
+            | "system.shutdown"
+            | "pack.install"
+    ) {
+        return forbidden_scope_response(
+            req.id,
+            "WORKSPACE_SCOPE_FORBIDDEN",
+            format!(
+                "Scoped HTTP token '{}' is not permitted to invoke global method '{}'.",
+                scoped.label, req.method
+            ),
+        );
+    }
+
+    // 2. Enforce `allowed_toolsets` whitelist (`403`)
+    let spec_opt = command_registry()
+        .into_iter()
+        .find(|s| s.name == req.method);
+    if let Some(ref allowed) = scoped.allowed_toolsets {
+        let allowed_ok = spec_opt
+            .as_ref()
+            .is_some_and(|s| allowed.contains(&s.toolset));
+        if !allowed_ok {
+            return forbidden_scope_response(
+                req.id,
+                "TOOLSET_SCOPE_FORBIDDEN",
+                format!(
+                    "Method '{}' is outside allowed toolsets {:?} for scoped token '{}'.",
+                    req.method, allowed, scoped.label
+                ),
+            );
+        }
+    }
+
+    // 3. Enforce `env_profile` boundary (`403`)
+    if req.method == "deploy.production" && scoped.profile != EnvProfile::Live {
+        return forbidden_scope_response(
+            req.id,
+            "PROFILE_SCOPE_FORBIDDEN",
+            "Scoped token bound to Sandbox profile cannot trigger deploy.production.",
+        );
+    }
+    if let Some(explicit_prof) = req
+        .params
+        .get("profile")
+        .and_then(|v| serde_json::from_value::<EnvProfile>(v.clone()).ok())
+        && explicit_prof != scoped.profile
+    {
+        return forbidden_scope_response(
+            req.id,
+            "PROFILE_SCOPE_FORBIDDEN",
+            format!(
+                "Scoped token '{}' is locked to profile {:?}, rejected {:?}.",
+                scoped.label, scoped.profile, explicit_prof
+            ),
+        );
+    }
+
+    // 4. Special workspace-scoped handlers for `apps.list`, `app.create`, `app.import`
+    match req.method.as_str() {
+        "apps.list" => {
+            return match shared.engine.list_app_summaries().await {
+                Ok(all_apps) => {
+                    let filtered = all_apps
+                        .into_iter()
+                        .filter(|a| {
+                            is_path_within_scoped_workspace(
+                                Path::new(&a.path),
+                                &scoped.workspace_root,
+                            )
+                        })
+                        .collect();
+                    Json(RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(AppsListResult { apps: filtered }).unwrap(),
+                    ))
+                    .into_response()
+                }
+                Err(err) => Json(map_domain_error(req.id, err)).into_response(),
+            };
+        }
+        "app.create" => {
+            let params: AppCreateParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return Json(r).into_response(),
+            };
+            let scoped_mgr =
+                AppManager::new(shared.engine.db().clone(), scoped.workspace_root.clone());
+            let actor = format!("scoped:{}", scoped.label);
+            let create_res = if let Some(ref pack_id) = params.pack {
+                scoped_mgr.create_app_from_pack(
+                    &shared.cfg_jooy_home,
+                    &params.name,
+                    params.slug.as_deref(),
+                    pack_id,
+                    params.pack_params.as_ref(),
+                    &actor,
+                )
+            } else {
+                let tpl = params.template.as_deref().unwrap_or("minimal-node");
+                scoped_mgr.create_app(&params.name, params.slug.as_deref(), tpl, &actor)
+            };
+            return match create_res {
+                Ok((rec, _, sha)) => {
+                    shared.events.emit(
+                        "app.created",
+                        Some(rec.id.clone()),
+                        Some(actor),
+                        rec.slug.clone(),
+                    );
+                    let wire = AppDetailResult {
+                        id: rec.id,
+                        slug: rec.slug,
+                        name: rec.name,
+                        path: rec.path,
+                        template: rec.template,
+                        pack: rec.pack,
+                        status: "stopped".to_owned(),
+                        primary_preview_url: None,
+                        head_commit: Some(sha),
+                    };
+                    Json(RpcResponse::ok(req.id, serde_json::to_value(wire).unwrap()))
+                        .into_response()
+                }
+                Err(err) => Json(map_domain_error(req.id, err)).into_response(),
+            };
+        }
+        "app.import" => {
+            let Some(import_path) = req.params.get("path").and_then(|v| v.as_str()) else {
+                return Json(RpcResponse::err(
+                    req.id,
+                    -32602,
+                    "INVALID_PARAMS",
+                    "missing `path` parameter",
+                    None,
+                ))
+                .into_response();
+            };
+            if !is_path_within_scoped_workspace(Path::new(import_path), &scoped.workspace_root) {
+                return forbidden_scope_response(
+                    req.id,
+                    "WORKSPACE_SCOPE_FORBIDDEN",
+                    "Import path lies outside scoped token's workspace_root.",
+                );
+            }
+        }
+        _ => {}
+    }
+
+    // 5. Strict `app_id` / `turn_id` ownership check (`403` on ANY cross-workspace target!)
+    if let Some(target_app) = req.params.get("app_id").and_then(|v| v.as_str()) {
+        match shared.engine.resolve_app(target_app).await {
+            Ok((rec, _)) => {
+                if !is_path_within_scoped_workspace(Path::new(&rec.path), &scoped.workspace_root) {
+                    return forbidden_scope_response(
+                        req.id,
+                        "WORKSPACE_SCOPE_FORBIDDEN",
+                        format!(
+                            "Application '{target_app}' does not belong to scoped token '{}''s workspace.",
+                            scoped.label
+                        ),
+                    );
+                }
+            }
+            Err(_) => {
+                // Return uniform 403 so Token A cannot distinguish nonexistent apps from Token B's apps!
+                return forbidden_scope_response(
+                    req.id,
+                    "WORKSPACE_SCOPE_FORBIDDEN",
+                    format!(
+                        "Application '{target_app}' is not accessible in scoped workspace '{}'.",
+                        scoped.label
+                    ),
+                );
+            }
+        }
+    }
+
+    if let Some(turn_id) = req.params.get("turn_id").and_then(|v| v.as_str()) {
+        let allowed_turn = if let Some(st) = shared.agent_host.turn_status(turn_id)
+            && let Ok((rec, _)) = shared.engine.resolve_app(&st.app_id).await
+        {
+            is_path_within_scoped_workspace(Path::new(&rec.path), &scoped.workspace_root)
+        } else {
+            false
+        };
+        if !allowed_turn {
+            return forbidden_scope_response(
+                req.id,
+                "WORKSPACE_SCOPE_FORBIDDEN",
+                format!("Turn '{turn_id}' is not accessible in scoped workspace."),
+            );
+        }
+    }
+
+    let resp = Box::pin(execute_authorized_command(
+        shared,
+        ClientRole::HttpScoped,
+        &scoped.label,
+        req,
+    ))
+    .await;
+    Json(resp).into_response()
 }
 
 async fn http_sse_events_handler(
     State(shared): State<Arc<DaemonShared>>,
+    Extension(scoped_opt): Extension<Option<ScopedTokenRecord>>,
 ) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
-    let stream = async_stream_from_broadcast(shared.events.subscribe());
+    let stream = async_stream_from_broadcast(
+        Arc::clone(&shared),
+        scoped_opt.map(|s| s.workspace_root),
+        shared.events.subscribe(),
+    );
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 fn async_stream_from_broadcast(
+    shared: Arc<DaemonShared>,
+    scoped_ws: Option<PathBuf>,
     rx: tokio::sync::broadcast::Receiver<DaemonEventWire>,
 ) -> impl Stream<Item = std::result::Result<SseEvent, Infallible>> {
-    futures_util::stream::unfold(rx, |mut receiver| async move {
-        loop {
-            match receiver.recv().await {
-                Ok(ev) => {
-                    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
-                    let sse = SseEvent::default().event(ev.event_type).data(data);
-                    return Some((Ok(sse), receiver));
+    futures_util::stream::unfold(
+        (shared, scoped_ws, rx),
+        |(sh, ws_opt, mut receiver)| async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(ev) => {
+                        if let Some(ref ws_root) = ws_opt {
+                            let Some(ref aid) = ev.app_id else {
+                                continue;
+                            };
+                            let Ok((rec, _)) = sh.engine.apps().get_app(aid) else {
+                                continue;
+                            };
+                            if !is_path_within_scoped_workspace(Path::new(&rec.path), ws_root) {
+                                continue;
+                            }
+                        }
+                        let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
+                        let sse = SseEvent::default().event(ev.event_type).data(data);
+                        return Some((Ok(sse), (sh, ws_opt, receiver)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
-        }
-    })
+        },
+    )
 }
 
 // ============================================================================
@@ -805,6 +1134,11 @@ fn map_domain_error(req_id: String, err: anyhow::Error) -> RpcResponse {
             | "INVALID_APP_NAME"
             | "INVALID_ENV_KEY"
             | "UNKNOWN_TEMPLATE"
+            | "UNKNOWN_PACK"
+            | "UNKNOWN_MODULE"
+            | "INVALID_PACK_PARAM"
+            | "INVALID_PACK_SOURCE"
+            | "INVALID_DB_ACTION"
             | "INVALID_PACKAGE_SPEC"
             | "INVALID_EDIT_TARGET"
             | "EDIT_TARGET_NOT_FOUND"
@@ -1023,6 +1357,24 @@ async fn execute_authorized_command(
             "GUI_PRIVILEGE_REQUIRED",
             format!(
                 "Method '{}' requires privileged ClientRole::Gui.",
+                req.method
+            ),
+            None,
+        );
+    }
+
+    // Privilege boundary: Scoped HTTP tokens (`token.*`) can ONLY be minted/listed/revoked by `Cli` or `Gui`!
+    if matches!(
+        req.method.as_str(),
+        "token.create" | "token.list" | "token.revoke"
+    ) && !matches!(role, ClientRole::Cli | ClientRole::Gui)
+    {
+        return RpcResponse::err(
+            req.id,
+            -32003,
+            "ADMIN_PRIVILEGE_REQUIRED",
+            format!(
+                "Method '{}' is restricted to local CLI or Studio GUI administrators.",
                 req.method
             ),
             None,
@@ -1266,12 +1618,23 @@ async fn handle_authenticated_command(
                 Ok(p) => p,
                 Err(r) => return r,
             };
-            let tpl = params.template.as_deref().unwrap_or("minimal-node");
-            match shared
-                .engine
-                .apps()
-                .create_app(&params.name, params.slug.as_deref(), tpl, actor)
-            {
+            let create_res = if let Some(ref pack_id) = params.pack {
+                shared.engine.apps().create_app_from_pack(
+                    &shared.cfg_jooy_home,
+                    &params.name,
+                    params.slug.as_deref(),
+                    pack_id,
+                    params.pack_params.as_ref(),
+                    actor,
+                )
+            } else {
+                let tpl = params.template.as_deref().unwrap_or("minimal-node");
+                shared
+                    .engine
+                    .apps()
+                    .create_app(&params.name, params.slug.as_deref(), tpl, actor)
+            };
+            match create_res {
                 Ok((rec, _manifest, sha)) => {
                     shared.events.emit(
                         "app.created",
@@ -2530,6 +2893,386 @@ async fn handle_authenticated_command(
                 }
                 Err(err) => map_domain_error(req.id, err),
             }
+        }
+        "packs.list" => {
+            let packs = list_available_packs(&shared.cfg_jooy_home)
+                .into_iter()
+                .map(|p| PackSummaryWire {
+                    id: p.manifest.id,
+                    name: p.manifest.name,
+                    version: p.manifest.version,
+                    domain: p.manifest.domain,
+                    description: p.manifest.description,
+                    source: p.source_label,
+                    modules: p.manifest.modules.into_iter().map(|m| m.id).collect(),
+                })
+                .collect();
+            RpcResponse::ok(
+                req.id,
+                serde_json::to_value(PacksListResult { packs }).unwrap(),
+            )
+        }
+        "pack.install" => {
+            let params: PackInstallParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let home = shared.cfg_jooy_home.clone();
+            let src = params.source.clone();
+            let reg_name = params.register_source_name.clone();
+            let install_res = tokio::task::spawn_blocking(move || {
+                if let Some(ref rname) = reg_name {
+                    let _ = register_private_pack_source(&home, rname, &src)?;
+                }
+                install_pack_from_source(&home, &src)
+            })
+            .await;
+            match install_res {
+                Ok(Ok(p)) => {
+                    let wire = PackInstallResult {
+                        pack: PackSummaryWire {
+                            id: p.manifest.id.clone(),
+                            name: p.manifest.name,
+                            version: p.manifest.version,
+                            domain: p.manifest.domain,
+                            description: p.manifest.description,
+                            source: p.source_label,
+                            modules: p.manifest.modules.into_iter().map(|m| m.id).collect(),
+                        },
+                    };
+                    shared.events.emit(
+                        "pack.installed",
+                        None,
+                        Some(actor.to_owned()),
+                        p.manifest.id,
+                    );
+                    RpcResponse::ok(req.id, serde_json::to_value(wire).unwrap())
+                }
+                Ok(Err(err)) => map_domain_error(req.id, err),
+                Err(join_err) => map_domain_error(req.id, join_err.into()),
+            }
+        }
+        "module.add" => {
+            let params: ModuleAddParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            let home = shared.cfg_jooy_home.clone();
+            let app_path = PathBuf::from(&rec.path);
+            let mod_id = params.module_id.clone();
+            let actor_owned = actor.to_owned();
+            let res = tokio::task::spawn_blocking(move || {
+                assemble_feature_module(&home, &app_path, &mod_id, &actor_owned)
+            })
+            .await;
+            match res {
+                Ok(Ok((updated_manifest, commit_sha))) => {
+                    if let Some(ref sha) = commit_sha {
+                        let _ = shared.engine.db().record_version(
+                            &rec.id,
+                            sha,
+                            actor,
+                            None,
+                            &format!("Assemble feature module {}", params.module_id),
+                            None,
+                            None,
+                        );
+                    }
+                    shared.events.emit(
+                        "module.added",
+                        Some(rec.id.clone()),
+                        Some(actor.to_owned()),
+                        params.module_id.clone(),
+                    );
+                    RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(ModuleAddResult {
+                            app_id: rec.id,
+                            module_id: params.module_id,
+                            modules: updated_manifest.modules,
+                            commit_sha,
+                        })
+                        .unwrap(),
+                    )
+                }
+                Ok(Err(err)) => map_domain_error(req.id, err),
+                Err(join_err) => map_domain_error(req.id, join_err.into()),
+            }
+        }
+        "db.migrate" | "db.seed" => {
+            let action = if req.method == "db.migrate" {
+                "migrate"
+            } else {
+                "seed"
+            };
+            let params: AppIdParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match shared.engine.run_database_lifecycle(&rec.id, action).await {
+                Ok(message) => {
+                    shared.events.emit(
+                        format!("db.{action}"),
+                        Some(rec.id.clone()),
+                        Some(actor.to_owned()),
+                        message.clone(),
+                    );
+                    RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(DbActionResult {
+                            app_id: rec.id,
+                            action: action.to_owned(),
+                            message,
+                        })
+                        .unwrap(),
+                    )
+                }
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "webhook.trigger" => {
+            let params: WebhookTriggerParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let overrides = match params.payload_json.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => match serde_json::from_str(raw) {
+                    Ok(v) => Some(v),
+                    Err(err) => {
+                        return RpcResponse::err(
+                            req.id,
+                            -32602,
+                            "INVALID_PARAMS",
+                            format!("invalid `payload_json`: {err}"),
+                            None,
+                        );
+                    }
+                },
+                _ => None,
+            };
+            match shared
+                .engine
+                .trigger_webhook(
+                    &params.app_id,
+                    &params.provider,
+                    &params.event_type,
+                    params.event_id.as_deref(),
+                    overrides,
+                )
+                .await
+            {
+                Ok(item) => {
+                    let wire = WebhookDeliveryWire {
+                        event_id: item.event_id.clone(),
+                        provider: item.provider.clone(),
+                        event_type: item.event_type.clone(),
+                        target_url: item.target_url,
+                        status_code: item.status_code,
+                        duration_ms: item.duration_ms as f64,
+                        response_preview: item.response_preview,
+                        timestamp_ms: item.timestamp_ms as f64,
+                    };
+                    shared.events.emit(
+                        "webhook.delivered",
+                        Some(params.app_id),
+                        Some(actor.to_owned()),
+                        format!(
+                            "{} {} ({}) -> HTTP {}",
+                            item.provider, item.event_type, item.event_id, item.status_code
+                        ),
+                    );
+                    RpcResponse::ok(req.id, serde_json::to_value(wire).unwrap())
+                }
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "webhook.logs" => {
+            let params: WebhookLogsParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            match shared
+                .engine
+                .list_webhook_logs(&params.app_id, params.limit.unwrap_or(50) as usize)
+            {
+                Ok((app_id, items)) => {
+                    let deliveries = items
+                        .into_iter()
+                        .map(|i| WebhookDeliveryWire {
+                            event_id: i.event_id,
+                            provider: i.provider,
+                            event_type: i.event_type,
+                            target_url: i.target_url,
+                            status_code: i.status_code,
+                            duration_ms: i.duration_ms as f64,
+                            response_preview: i.response_preview,
+                            timestamp_ms: i.timestamp_ms as f64,
+                        })
+                        .collect();
+                    RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(WebhookLogsResult { app_id, deliveries }).unwrap(),
+                    )
+                }
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "tunnel.open" => {
+            let params: TunnelOpenParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            match shared
+                .engine
+                .open_sandbox_tunnel(&rec.id, params.service.as_deref())
+                .await
+            {
+                Ok((service, local_port, public_url)) => RpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(TunnelOpenResult {
+                        app_id: rec.id,
+                        service,
+                        local_port,
+                        public_url,
+                    })
+                    .unwrap(),
+                ),
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "preview.act" => {
+            let params: PreviewActParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let (rec, _) = match shared.engine.resolve_app(&params.app_id).await {
+                Ok(pair) => pair,
+                Err(err) => return map_domain_error(req.id, err),
+            };
+            let _ = params.journey;
+            match shared.engine.run_preview_journey(&rec.id).await {
+                Ok(rep) => {
+                    let wire = PreviewActResult {
+                        app_id: rec.id,
+                        passed: rep.passed,
+                        desktop_viewport: rep.desktop_viewport,
+                        mobile_viewport: rep.mobile_viewport,
+                        order_id: rep.order_id,
+                        order_status: rep.order_status,
+                        stock_before: rep.stock_before as f64,
+                        stock_after_double_webhook: rep.stock_after_double_webhook as f64,
+                        mail_outbox_count: rep.mail_outbox_count,
+                        seo_errors: rep.seo_errors,
+                        steps: rep
+                            .steps
+                            .into_iter()
+                            .map(|s| JourneyStepWire {
+                                step: s.step,
+                                passed: s.passed,
+                                detail: s.detail,
+                            })
+                            .collect(),
+                    };
+                    RpcResponse::ok(req.id, serde_json::to_value(wire).unwrap())
+                }
+                Err(err) => map_domain_error(req.id, err),
+            }
+        }
+        "token.create" => {
+            let params: ScopedTokenCreateParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            if params.label.trim().is_empty() || params.workspace_root.trim().is_empty() {
+                return RpcResponse::err(
+                    req.id,
+                    -32602,
+                    "INVALID_PARAMS",
+                    "`label` and `workspace_root` must not be empty",
+                    None,
+                );
+            }
+            let ws_raw = PathBuf::from(params.workspace_root.trim());
+            if let Err(err) = std::fs::create_dir_all(&ws_raw) {
+                return map_domain_error(req.id, err.into());
+            }
+            let ws_canon = std::fs::canonicalize(&ws_raw).unwrap_or(ws_raw);
+            let token_id = format!("tok_{}", &generate_hex_token()[..12]);
+            let token = format!("jst_{}", generate_hex_token());
+            let record = ScopedTokenRecord {
+                token_id: token_id.clone(),
+                token: token.clone(),
+                label: params.label.trim().to_owned(),
+                workspace_root: ws_canon.clone(),
+                allowed_toolsets: params.allowed_toolsets.clone(),
+                profile: params.profile,
+                created_at_ms: now_ms(),
+            };
+            shared
+                .scoped_tokens
+                .lock()
+                .unwrap()
+                .insert(token_id.clone(), record.clone());
+            RpcResponse::ok(
+                req.id,
+                serde_json::to_value(ScopedTokenCreateResult {
+                    token_id,
+                    token,
+                    label: record.label,
+                    workspace_root: ws_canon.to_string_lossy().into_owned(),
+                    allowed_toolsets: params.allowed_toolsets,
+                    profile: params.profile,
+                })
+                .unwrap(),
+            )
+        }
+        "token.list" => {
+            let tokens = shared
+                .scoped_tokens
+                .lock()
+                .unwrap()
+                .values()
+                .map(|r| ScopedTokenInfoWire {
+                    token_id: r.token_id.clone(),
+                    label: r.label.clone(),
+                    workspace_root: r.workspace_root.to_string_lossy().into_owned(),
+                    allowed_toolsets: r.allowed_toolsets.clone(),
+                    profile: r.profile,
+                    created_at_ms: r.created_at_ms as f64,
+                })
+                .collect();
+            RpcResponse::ok(
+                req.id,
+                serde_json::to_value(ScopedTokensListResult { tokens }).unwrap(),
+            )
+        }
+        "token.revoke" => {
+            let params: ScopedTokenRevokeParams = match parse_params(&req.id, req.params) {
+                Ok(p) => p,
+                Err(r) => return r,
+            };
+            let revoked = shared
+                .scoped_tokens
+                .lock()
+                .unwrap()
+                .remove(&params.token_id)
+                .is_some();
+            RpcResponse::ok(
+                req.id,
+                serde_json::to_value(ScopedTokenRevokeResult { revoked }).unwrap(),
+            )
         }
         unknown => RpcResponse::err(
             req.id,

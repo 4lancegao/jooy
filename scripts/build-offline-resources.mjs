@@ -171,6 +171,12 @@ deployWorkspacePackageProduction(
   extDestDir,
 );
 
+// 2b. Bundle official Domain Packs (`packs/ecommerce-starter`) so packaged installers carry OOTB packs (`M6-T02`)
+const repoPacksDir = path.join(repoRoot, "packs");
+if (fs.existsSync(repoPacksDir)) {
+  copyPlainFilesRecursive(repoPacksDir, path.join(outDir, "packs"));
+}
+
 const manifest = {
   schemaVersion: 1,
   mode,

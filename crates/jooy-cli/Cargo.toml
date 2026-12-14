@@ -35,5 +35,7 @@ base64.workspace = true
 git2.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }
+rusqlite.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tempfile.workspace = true
+url.workspace = true

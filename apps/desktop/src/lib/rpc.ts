@@ -23,6 +23,7 @@ import type {
   ConsentRespondParams,
   ConsentRespondResult,
   DaemonEventWire,
+  DbActionResult,
   DepsAddParams,
   DepsAddResult,
   DoctorParams,
@@ -57,12 +58,19 @@ import type {
   ModelSetKeyParams,
   ModelSetKeyResult,
   ModelsListResult,
+  ModuleAddParams,
+  ModuleAddResult,
+  PackInstallParams,
+  PackInstallResult,
+  PacksListResult,
   PingParams,
   PingResult,
   PolicyListResult,
   PolicyResetResult,
   PolicySetParams,
   PolicySetResult,
+  PreviewActParams,
+  PreviewActResult,
   PreviewScreenshotParams,
   PreviewScreenshotResult,
   PreviewSelectionGetResult,
@@ -71,8 +79,15 @@ import type {
   PreviewSnapshotResult,
   ProblemsCheckResult,
   RpcErrorPayload,
+  ScopedTokenCreateParams,
+  ScopedTokenCreateResult,
+  ScopedTokenRevokeParams,
+  ScopedTokenRevokeResult,
+  ScopedTokensListResult,
   SystemInfoResult,
   TemplatesListResult,
+  TunnelOpenParams,
+  TunnelOpenResult,
   TurnCancelResult,
   TurnIdParams,
   TurnStatusResult,
@@ -86,6 +101,10 @@ import type {
   VersionRevertResult,
   VersionsListParams,
   VersionsListResult,
+  WebhookDeliveryWire,
+  WebhookLogsParams,
+  WebhookLogsResult,
+  WebhookTriggerParams,
 } from "../generated/bindings";
 
 export interface RpcMethodMap {
@@ -139,6 +158,18 @@ export interface RpcMethodMap {
   "git.sync": { params: GitSyncParams; result: GitSyncResult };
   "deploy.preview": { params: DeployParams; result: DeployResult };
   "deploy.production": { params: DeployParams; result: DeployResult };
+  "packs.list": { params: EmptyParams; result: PacksListResult };
+  "pack.install": { params: PackInstallParams; result: PackInstallResult };
+  "module.add": { params: ModuleAddParams; result: ModuleAddResult };
+  "db.migrate": { params: AppIdParams; result: DbActionResult };
+  "db.seed": { params: AppIdParams; result: DbActionResult };
+  "webhook.trigger": { params: WebhookTriggerParams; result: WebhookDeliveryWire };
+  "webhook.logs": { params: WebhookLogsParams; result: WebhookLogsResult };
+  "tunnel.open": { params: TunnelOpenParams; result: TunnelOpenResult };
+  "preview.act": { params: PreviewActParams; result: PreviewActResult };
+  "token.create": { params: ScopedTokenCreateParams; result: ScopedTokenCreateResult };
+  "token.list": { params: EmptyParams; result: ScopedTokensListResult };
+  "token.revoke": { params: ScopedTokenRevokeParams; result: ScopedTokenRevokeResult };
 }
 
 export type RpcMethodName = keyof RpcMethodMap;

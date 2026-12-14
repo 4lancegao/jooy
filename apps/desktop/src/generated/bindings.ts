@@ -5,6 +5,8 @@ export type AppCreateParams = {
 	name: string,
 	slug?: string | null,
 	template?: string | null,
+	pack?: string | null,
+	pack_params?: { [key in string]: string } | null,
 };
 
 export type AppDeleteParams = {
@@ -163,6 +165,12 @@ export type DaemonEventWire = {
 	client_name?: string | null,
 	detail: string,
 	timestamp_ms: number | null,
+};
+
+export type DbActionResult = {
+	app_id: string,
+	action: string,
+	message: string,
 };
 
 export type DeployParams = {
@@ -394,6 +402,12 @@ export type HandshakeResult = {
 	granted_role: ClientRole,
 };
 
+export type JourneyStepWire = {
+	step: string,
+	passed: boolean,
+	detail: string,
+};
+
 export type LogEntryWire = {
 	cursor: number | null,
 	timestamp_ms: number | null,
@@ -438,6 +452,41 @@ export type ModelSetKeyResult = {
 
 export type ModelsListResult = {
 	models: ModelInfoWire[],
+};
+
+export type ModuleAddParams = {
+	app_id: string,
+	module_id: string,
+};
+
+export type ModuleAddResult = {
+	app_id: string,
+	module_id: string,
+	modules: string[],
+	commit_sha?: string | null,
+};
+
+export type PackInstallParams = {
+	source: string,
+	register_source_name?: string | null,
+};
+
+export type PackInstallResult = {
+	pack: PackSummaryWire,
+};
+
+export type PackSummaryWire = {
+	id: string,
+	name: string,
+	version: string,
+	domain: string,
+	description: string,
+	source: string,
+	modules: string[],
+};
+
+export type PacksListResult = {
+	packs: PackSummaryWire[],
 };
 
 export type PendingConsentWire = {
@@ -492,6 +541,25 @@ export type PolicySetParams = {
 export type PolicySetResult = {
 	saved: boolean,
 	effective_decision: PolicyDecision,
+};
+
+export type PreviewActParams = {
+	app_id: string,
+	journey?: string | null,
+};
+
+export type PreviewActResult = {
+	app_id: string,
+	passed: boolean,
+	desktop_viewport: string,
+	mobile_viewport: string,
+	order_id?: string | null,
+	order_status?: string | null,
+	stock_before: number | null,
+	stock_after_double_webhook: number | null,
+	mail_outbox_count: number,
+	seo_errors: number,
+	steps: JourneyStepWire[],
 };
 
 export type PreviewScreenshotParams = {
@@ -554,6 +622,43 @@ export type RpcErrorPayload = {
 	hint?: string | null,
 };
 
+export type ScopedTokenCreateParams = {
+	label: string,
+	workspace_root: string,
+	allowed_toolsets?: Toolset[] | null,
+	profile?: EnvProfile,
+};
+
+export type ScopedTokenCreateResult = {
+	token_id: string,
+	token: string,
+	label: string,
+	workspace_root: string,
+	allowed_toolsets?: Toolset[] | null,
+	profile: EnvProfile,
+};
+
+export type ScopedTokenInfoWire = {
+	token_id: string,
+	label: string,
+	workspace_root: string,
+	allowed_toolsets?: Toolset[] | null,
+	profile: EnvProfile,
+	created_at_ms: number | null,
+};
+
+export type ScopedTokenRevokeParams = {
+	token_id: string,
+};
+
+export type ScopedTokenRevokeResult = {
+	revoked: boolean,
+};
+
+export type ScopedTokensListResult = {
+	tokens: ScopedTokenInfoWire[],
+};
+
 export type ServiceRuntimeWire = {
 	name: string,
 	kind: string,
@@ -589,6 +694,18 @@ export type TemplatesListResult = {
 };
 
 export type Toolset = "system" | "apps" | "runtime" | "observe" | "versions" | "agent" | "files" | "integrations" | "danger";
+
+export type TunnelOpenParams = {
+	app_id: string,
+	service?: string | null,
+};
+
+export type TunnelOpenResult = {
+	app_id: string,
+	service: string,
+	local_port: number,
+	public_url: string,
+};
 
 export type TurnCancelResult = {
 	turn_id: string,
@@ -666,4 +783,33 @@ export type VersionsListParams = {
 
 export type VersionsListResult = {
 	commits: CommitInfoWire[],
+};
+
+export type WebhookDeliveryWire = {
+	event_id: string,
+	provider: string,
+	event_type: string,
+	target_url: string,
+	status_code: number,
+	duration_ms: number | null,
+	response_preview: string,
+	timestamp_ms: number | null,
+};
+
+export type WebhookLogsParams = {
+	app_id: string,
+	limit?: number | null,
+};
+
+export type WebhookLogsResult = {
+	app_id: string,
+	deliveries: WebhookDeliveryWire[],
+};
+
+export type WebhookTriggerParams = {
+	app_id: string,
+	provider: string,
+	event_type: string,
+	event_id?: string | null,
+	payload_json?: string | null,
 };

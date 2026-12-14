@@ -1,0 +1,28 @@
+{
+  "name": "@jooy/sdk",
+  "version": "0.2.0",
+  "license": "Apache-2.0",
+  "description": "Strongly-typed OpenRPC / HTTP JSON-RPC & SSE client SDK for Jooy multi-workspace and SaaS integrations",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm run build && node ./scripts/verify-sdk.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "^5.8.2"
+  }
+}

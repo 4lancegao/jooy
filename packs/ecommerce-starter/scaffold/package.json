@@ -1,0 +1,10 @@
+{
+  "name": "jooy-ecommerce-starter",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:migrate": "node --no-warnings ./scripts/db-migrate.mjs",
+    "db:seed": "node --no-warnings ./scripts/db-seed.mjs"
+  }
+}

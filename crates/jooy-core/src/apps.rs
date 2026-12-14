@@ -3,6 +3,7 @@
 //! - `import`: inspects an existing directory (`package.json` / `.jooy/app.toml`), writes manifest & `AGENTS.md` if absent, initializes `git2` if needed, persists in `CoreDb`.
 //! - `list` / `get` / `delete` (default unmanage; `purge = true` removes directory resiliently after caller stops services).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -11,6 +12,7 @@ use rand::Rng;
 
 use crate::db::{AppRecord, CoreDb, now_ms};
 use crate::manifest::{AppManifest, MANIFEST_REL_PATH, ShorthandCommands};
+use crate::packs::scaffold_pack_app;
 use crate::templates::scaffold_template;
 use crate::vcs::{create_checkpoint, init_app_repo};
 
@@ -78,6 +80,60 @@ impl AppManager {
             actor,
             None,
             "Initial app scaffold",
+            None,
+            None,
+        )?;
+
+        Ok((rec, manifest, initial_sha))
+    }
+
+    pub fn create_app_from_pack(
+        &self,
+        jooy_home: &Path,
+        name: &str,
+        slug_override: Option<&str>,
+        pack_id: &str,
+        pack_params: Option<&BTreeMap<String, String>>,
+        actor: &str,
+    ) -> Result<(AppRecord, AppManifest, String)> {
+        std::fs::create_dir_all(&self.workspace_root)
+            .with_context(|| format!("create workspace root {}", self.workspace_root.display()))?;
+
+        let slug = slugify(slug_override.unwrap_or(name))?;
+        if self.db.find_app(&slug)?.is_some() {
+            bail!("APP_ALREADY_EXISTS: an application with slug '{slug}' already exists");
+        }
+
+        let app_dir = self.workspace_root.join(&slug);
+        if app_dir.exists() && app_dir.read_dir()?.next().is_some() {
+            bail!(
+                "TARGET_DIR_NOT_EMPTY: directory {} already exists and is not empty",
+                app_dir.display()
+            );
+        }
+
+        let app_id = generate_app_id();
+        let manifest = scaffold_pack_app(jooy_home, pack_id, &app_id, name, pack_params, &app_dir)?;
+        let initial_sha = init_app_repo(&app_dir, actor)?;
+        let now = now_ms();
+
+        let rec = AppRecord {
+            id: app_id.clone(),
+            slug,
+            name: name.to_owned(),
+            path: app_dir.to_string_lossy().into_owned(),
+            template: manifest.template.clone(),
+            pack: manifest.pack.clone(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        self.db.insert_app(&rec)?;
+        self.db.record_version(
+            &app_id,
+            &initial_sha,
+            actor,
+            None,
+            &format!("Initial pack scaffold ({pack_id})"),
             None,
             None,
         )?;

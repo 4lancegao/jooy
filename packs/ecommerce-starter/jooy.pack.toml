@@ -1,0 +1,100 @@
+schema_version = 1
+id = "ecommerce-starter"
+name = "Jooy Official E-Commerce Starter Pack"
+version = "0.2.0"
+domain = "ecommerce"
+description = "Four-service self-hosted e-commerce platform (storefront + admin + api + worker) with 20 multi-variant integer-cent SKUs, local object storage media, signed Stripe/Shopify webhooks, and PGlite/SQLite dialect parity."
+
+[parameters.currency]
+description = "Default settlement currency (ISO 4217)"
+default = "USD"
+allowed = ["USD", "EUR", "GBP", "CNY", "JPY"]
+
+[parameters.dialect]
+description = "Embedded SQL dialect profile (pglite Postgres-compatible DDL or sqlite/libsql)"
+default = "pglite"
+allowed = ["pglite", "sqlite"]
+
+[[modules]]
+id = "payments/stripe"
+name = "Stripe Checkout & Signed Webhooks"
+description = "Server-side integer-cent Stripe Checkout session builder, sandbox/live key prefix guards, and idempotent HMAC webhook handler."
+files_dir = "modules/payments-stripe"
+skill_file = "modules/payments-stripe/stripe-payments.md"
+
+[modules.env.STRIPE_SECRET_KEY]
+required = false
+secret = true
+profiles = ["sandbox", "live"]
+validator_prefix = { sandbox = "sk_test_", live = "sk_live_" }
+description = "Stripe secret API key (server-only; never expose to NEXT_PUBLIC_ or VITE_)"
+
+[modules.env.STRIPE_WEBHOOK_SECRET]
+required = false
+secret = true
+profiles = ["sandbox", "live"]
+default = "jooy_sandbox_stripe_hmac"
+description = "Stripe webhook signing secret for HMAC-SHA256 verification"
+
+[[modules.webhooks]]
+name = "stripe"
+service = "api"
+path = "/webhooks/stripe"
+provider = "stripe"
+events = ["checkout.session.completed", "payment_intent.succeeded", "charge.refunded"]
+
+[[modules]]
+id = "catalog/shopify-headless"
+name = "Shopify Headless Storefront & Webhooks"
+description = "Headless Shopify Storefront GraphQL adapter and HMAC-verified orders/paid webhook endpoint."
+files_dir = "modules/shopify-headless"
+skill_file = "modules/shopify-headless/shopify-headless.md"
+
+[modules.env.SHOPIFY_STORE_DOMAIN]
+required = false
+secret = false
+default = "demo-shop.myshopify.com"
+description = "Shopify store domain"
+
+[modules.env.SHOPIFY_STOREFRONT_ACCESS_TOKEN]
+required = false
+secret = true
+profiles = ["sandbox", "live"]
+description = "Shopify Storefront API token"
+
+[modules.env.SHOPIFY_WEBHOOK_SECRET]
+required = false
+secret = true
+profiles = ["sandbox", "live"]
+default = "jooy_sandbox_shopify_hmac"
+description = "Shopify webhook HMAC secret"
+
+[[modules.webhooks]]
+name = "shopify"
+service = "api"
+path = "/webhooks/shopify"
+provider = "shopify"
+events = ["orders/paid", "inventory_levels/update"]
+
+[[modules]]
+id = "i18n/multi-currency"
+name = "Multi-Currency & Promo Codes"
+description = "Integer-basis-point multi-currency display converter and deterministic coupon engine."
+files_dir = "modules/multi-currency"
+
+[modules.env.NEXT_PUBLIC_SUPPORTED_CURRENCIES]
+required = false
+secret = false
+default = "USD,EUR,GBP,JPY"
+description = "Comma-separated storefront display currencies"
+
+[[modules]]
+id = "seo/json-ld"
+name = "Schema.org Product JSON-LD & OpenGraph"
+description = "Enforces Schema.org Product/Offer JSON-LD, canonical links, and OpenGraph tags on storefront pages."
+skill_file = "skills/commerce-rules.md"
+
+[[modules]]
+id = "tunnel/cloudflare-quick"
+name = "Cloudflare Quick Tunnel Sandbox Callback"
+description = "On-demand temporary HTTPS public callback tunnel for third-party payment sandboxes and mobile QR preview."

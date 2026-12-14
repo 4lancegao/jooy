@@ -561,6 +561,10 @@ fn should_stream_tool_progress(tool_name: &str) -> bool {
             | "git_sync"
             | "deploy_preview"
             | "deploy_production"
+            | "pack_install"
+            | "module_add"
+            | "webhook_trigger"
+            | "preview_act"
     )
 }
 

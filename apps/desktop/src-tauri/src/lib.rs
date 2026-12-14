@@ -730,6 +730,7 @@ mod tests {
                                 name: "Studio Decoupled App".to_owned(),
                                 slug: None,
                                 template: Some("minimal-node".to_owned()),
+                                ..Default::default()
                             })
                             .unwrap(),
                         )

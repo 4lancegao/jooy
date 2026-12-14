@@ -191,6 +191,7 @@ fn ts_m5_t01_github_create_and_git2_push_pull_conflict_without_system_git() {
                     name: "Git2 Sync Store".to_owned(),
                     slug: Some("git2-store".to_owned()),
                     template: Some("minimal-node".to_owned()),
+                    ..Default::default()
                 },
             )
             .await

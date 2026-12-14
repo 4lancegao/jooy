@@ -9,6 +9,7 @@
 //! - `5`: Security, policy, or locked vault denial (`VAULT_LOCKED`, `UNAUTHORIZED`)
 //! - `124`: Operation timeout (`SERVICE_READY_TIMEOUT`)
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,20 +28,25 @@ use jooy_types::{
     AppImportParams, AppRunParams, AppStatusResult, AppStopResult, AppsListResult, ChatMode,
     ChatSendParams, ChatsListResult, ClientRole, CodeSearchParams, CodeSearchResult,
     ConsentDecisionScope, ConsentListResult, ConsentRespondParams, ConsentRespondResult,
-    DeployParams, DeployResult, DeployTarget, DepsAddParams, DepsAddResult, DoctorParams,
-    DoctorResult, EmptyParams, EnvProfile, EnvSchemaParams, EnvSchemaResult, EnvSetSecretParams,
-    EnvSetSecretResult, FileDeleteParams, FileDeleteResult, FileEditParams, FileEditResult,
-    FileReadParams, FileReadResult, FileRenameParams, FileRenameResult, FileWriteParams,
-    FileWriteResult, FilesListParams, FilesListResult, GitBranchParams, GitBranchResult,
-    GitRemoteConnectParams, GitRemoteConnectResult, GitSyncAction, GitSyncParams, GitSyncResult,
-    LogsReadParams, LogsReadResult, ModelsListResult, PolicyDecision, PolicyListResult,
-    PolicyResetResult, PolicySetParams, PolicySetResult, PreviewScreenshotParams,
-    PreviewScreenshotResult, PreviewSelectionGetResult, PreviewSelectionSetParams,
-    PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult, TemplatesListResult,
-    TurnCancelResult, TurnIdParams, TurnStatusResult, VaultUnlockParams, VaultUnlockResult,
-    VersionCheckpointParams, VersionCheckpointResult, VersionDiffParams, VersionDiffResult,
-    VersionRevertParams, VersionRevertResult, VersionsListParams, VersionsListResult,
-    command_registry, export_reference_markdown,
+    DbActionResult, DeployParams, DeployResult, DeployTarget, DepsAddParams, DepsAddResult,
+    DoctorParams, DoctorResult, EmptyParams, EnvProfile, EnvSchemaParams, EnvSchemaResult,
+    EnvSetSecretParams, EnvSetSecretResult, FileDeleteParams, FileDeleteResult, FileEditParams,
+    FileEditResult, FileReadParams, FileReadResult, FileRenameParams, FileRenameResult,
+    FileWriteParams, FileWriteResult, FilesListParams, FilesListResult, GitBranchParams,
+    GitBranchResult, GitRemoteConnectParams, GitRemoteConnectResult, GitSyncAction, GitSyncParams,
+    GitSyncResult, LogsReadParams, LogsReadResult, ModelsListResult, ModuleAddParams,
+    ModuleAddResult, PackInstallParams, PackInstallResult, PacksListResult, PolicyDecision,
+    PolicyListResult, PolicyResetResult, PolicySetParams, PolicySetResult, PreviewActParams,
+    PreviewActResult, PreviewScreenshotParams, PreviewScreenshotResult, PreviewSelectionGetResult,
+    PreviewSelectionSetParams, PreviewSnapshotParams, PreviewSnapshotResult, ProblemsCheckResult,
+    ScopedTokenCreateParams, ScopedTokenCreateResult, ScopedTokenRevokeParams,
+    ScopedTokenRevokeResult, ScopedTokensListResult, TemplatesListResult, Toolset,
+    TunnelOpenParams, TunnelOpenResult, TurnCancelResult, TurnIdParams, TurnStatusResult,
+    VaultUnlockParams, VaultUnlockResult, VersionCheckpointParams, VersionCheckpointResult,
+    VersionDiffParams, VersionDiffResult, VersionRevertParams, VersionRevertResult,
+    VersionsListParams, VersionsListResult, WebhookDeliveryWire, WebhookLogsParams,
+    WebhookLogsResult, WebhookTriggerParams, command_registry, export_openrpc_json,
+    export_reference_markdown,
 };
 
 mod mcp_install;
@@ -398,6 +404,41 @@ enum Commands {
         #[arg(long)]
         api_base: Option<String>,
     },
+    /// List or install Domain Packs (official `ecommerce-starter` and external registries) (`M6-T01`).
+    Pack {
+        #[command(subcommand)]
+        action: PackAction,
+    },
+    /// Assemble pluggable feature modules (`payments/stripe`, `catalog/shopify-headless`, etc.) (`M6-T01`).
+    Module {
+        #[command(subcommand)]
+        action: ModuleAction,
+    },
+    /// Run database schema migrations or deterministic 20-SKU commerce seeders (`M6-T02`).
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
+    /// Trigger cryptographically signed sandbox webhooks (Stripe / Shopify) or inspect delivery history (`M6-T03`).
+    Webhook {
+        #[command(subcommand)]
+        action: WebhookAction,
+    },
+    /// Open an outbound sandbox Quick Tunnel for third-party webhook verification (`M6-T04`).
+    Tunnel {
+        #[command(subcommand)]
+        action: TunnelAction,
+    },
+    /// Execute dual-viewport e-commerce funnel journeys (`preview.act`) (`M6-T05`).
+    Preview {
+        #[command(subcommand)]
+        action: PreviewAction,
+    },
+    /// Mint, list, or revoke multi-workspace Scoped HTTP Bearer Tokens (`M6-T06`).
+    Token {
+        #[command(subcommand)]
+        action: TokenAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -414,13 +455,19 @@ enum TemplateAction {
 enum AppAction {
     /// List managed applications.
     Ls,
-    /// Create a new application from a built-in template.
+    /// Create a new application from a built-in template or Domain Pack (`--pack ecommerce-starter`).
     Create {
         name: String,
         #[arg(short = 't', long)]
         template: Option<String>,
         #[arg(long)]
         slug: Option<String>,
+        /// Optional Domain Pack ID (e.g. `ecommerce-starter`).
+        #[arg(long)]
+        pack: Option<String>,
+        /// Optional `KEY=VALUE` parameters validated against `jooy.pack.toml` (repeatable).
+        #[arg(long = "param")]
+        params: Vec<String>,
     },
     /// Inspect one application.
     Get { app: String },
@@ -475,6 +522,8 @@ enum ApiAction {
     Schema,
     /// Output deterministic Markdown CLI & MCP command reference documentation (`M5-T05`).
     Docs,
+    /// Output the OpenRPC 1.3.2 specification JSON (`M6-T06`).
+    Openrpc,
 }
 
 #[derive(Debug, Subcommand)]
@@ -699,6 +748,92 @@ enum GitAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum PackAction {
+    /// List available official and user-installed Domain Packs.
+    Ls,
+    /// Install a Domain Pack from a local directory and optionally register a private registry source.
+    Install {
+        source: String,
+        #[arg(long)]
+        registry_name: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModuleAction {
+    /// Assemble a feature module (`payments/stripe`, `catalog/shopify-headless`, `i18n/multi-currency`) into an app.
+    Add { app: String, module: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum DbAction {
+    /// Apply database schema migrations (`migrations/*.sql` or `scripts.db_migrate`).
+    Migrate { app: String },
+    /// Seed deterministic catalog/order fixtures (`scripts.db_seed` / 20 integer-cent SKUs).
+    Seed { app: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum WebhookAction {
+    /// Deliver a signed sandbox webhook event (`stripe`, `shopify`, or `generic-hmac`).
+    Trigger {
+        app: String,
+        event: String,
+        #[arg(long, default_value = "stripe")]
+        provider: String,
+        #[arg(long)]
+        event_id: Option<String>,
+        #[arg(long)]
+        payload: Option<String>,
+    },
+    /// List recorded webhook deliveries and HTTP status codes for an application.
+    Logs {
+        app: String,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TunnelAction {
+    /// Open an outbound sandbox Quick Tunnel to expose a running service for webhook verification.
+    Open {
+        app: String,
+        #[arg(long)]
+        service: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PreviewAction {
+    /// Run dual-viewport e-commerce funnel journey smoke (`1280x800` + `390x844`, exits 2 on failure).
+    Act {
+        app: String,
+        #[arg(long)]
+        journey: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TokenAction {
+    /// Mint a workspace-scoped HTTP Bearer token for multi-tenant SaaS / SDK access.
+    Create {
+        #[arg(long)]
+        label: String,
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        toolsets: Option<String>,
+        #[arg(long, value_enum, default_value_t = ProfileArg::Sandbox)]
+        profile: ProfileArg,
+    },
+    /// List active workspace-scoped HTTP tokens (secret token material is never returned).
+    Ls,
+    /// Revoke an active workspace-scoped HTTP token by `token_id`.
+    Revoke { token_id: String },
+}
+
 fn main() -> ExitCode {
     // Windows defaults the main thread stack to 1 MiB (vs 8 MiB on macOS/Linux), which unoptimized
     // debug async futures + JSON schema builders exceed (`0xc00000fd` STATUS_STACK_OVERFLOW).
@@ -772,7 +907,12 @@ fn classify_exit_code(err: &anyhow::Error) -> u8 {
             | "INVALID_REPO_NAME"
             | "INVALID_REMOTE_URL"
             | "INVALID_BRANCH_NAME"
-            | "UNKNOWN_TEMPLATE" => 3,
+            | "UNKNOWN_TEMPLATE"
+            | "UNKNOWN_PACK"
+            | "UNKNOWN_MODULE"
+            | "INVALID_PACK_PARAM"
+            | "INVALID_PACK_SOURCE"
+            | "INVALID_DB_ACTION" => 3,
             "APP_NOT_FOUND"
             | "APP_DIR_NOT_FOUND"
             | "APP_NOT_RUNNING"
@@ -783,6 +923,10 @@ fn classify_exit_code(err: &anyhow::Error) -> u8 {
             | "UNAUTHORIZED"
             | "ROLE_ESCALATION_DENIED"
             | "GUI_PRIVILEGE_REQUIRED"
+            | "ADMIN_PRIVILEGE_REQUIRED"
+            | "WORKSPACE_SCOPE_FORBIDDEN"
+            | "TOOLSET_SCOPE_FORBIDDEN"
+            | "PROFILE_SCOPE_FORBIDDEN"
             | "PERMISSION_DENIED"
             | "PERMISSION_REQUIRED"
             | "POLICY_DENIED"
@@ -988,7 +1132,23 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
                     name,
                     template,
                     slug,
+                    pack,
+                    params,
                 } => {
+                    let pack_params = if params.is_empty() {
+                        None
+                    } else {
+                        let mut map = BTreeMap::new();
+                        for kv in params {
+                            let Some((k, v)) = kv.split_once('=') else {
+                                anyhow::bail!(
+                                    "INVALID_PACK_PARAM: expected `--param KEY=VALUE`, got '{kv}'"
+                                );
+                            };
+                            map.insert(k.trim().to_owned(), v.trim().to_owned());
+                        }
+                        Some(map)
+                    };
                     let res: AppDetailResult = client
                         .call(
                             "app.create",
@@ -996,6 +1156,8 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
                                 name,
                                 slug,
                                 template,
+                                pack,
+                                pack_params,
                             },
                         )
                         .await?;
@@ -1450,6 +1612,10 @@ async fn execute_cli(cli: Cli) -> Result<u8> {
             }
             ApiAction::Docs => {
                 print!("{}", export_reference_markdown());
+                Ok(0)
+            }
+            ApiAction::Openrpc => {
+                print!("{}", export_openrpc_json());
                 Ok(0)
             }
         },
@@ -2181,6 +2347,280 @@ async fn execute_m2_command(home: &Path, json_mode: bool, command: Commands) -> 
                 );
             }
             Ok(0)
+        }
+        Commands::Pack { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                PackAction::Ls => {
+                    let res: PacksListResult =
+                        client.call("packs.list", &EmptyParams::default()).await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        for p in res.packs {
+                            println!(
+                                "{:<22} v{:<8} [{}] {} (modules: {})",
+                                p.id,
+                                p.version,
+                                p.source,
+                                p.description,
+                                p.modules.join(", ")
+                            );
+                        }
+                    }
+                    Ok(0)
+                }
+                PackAction::Install {
+                    source,
+                    registry_name,
+                } => {
+                    let res: PackInstallResult = client
+                        .call(
+                            "pack.install",
+                            &PackInstallParams {
+                                source,
+                                register_source_name: registry_name,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!(
+                            "Installed Domain Pack '{}' (v{})",
+                            res.pack.id, res.pack.version
+                        );
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Commands::Module {
+            action: ModuleAction::Add { app, module },
+        } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let res: ModuleAddResult = client
+                .call(
+                    "module.add",
+                    &ModuleAddParams {
+                        app_id: app,
+                        module_id: module,
+                    },
+                )
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                println!(
+                    "Assembled module '{}' into {} (modules: {})",
+                    res.module_id,
+                    res.app_id,
+                    res.modules.join(", ")
+                );
+            }
+            Ok(0)
+        }
+        Commands::Db { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let (method, app) = match action {
+                DbAction::Migrate { app } => ("db.migrate", app),
+                DbAction::Seed { app } => ("db.seed", app),
+            };
+            let res: DbActionResult = client.call(method, &AppIdParams { app_id: app }).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                println!("[db {}] {}: {}", res.action, res.app_id, res.message);
+            }
+            Ok(0)
+        }
+        Commands::Webhook { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                WebhookAction::Trigger {
+                    app,
+                    event,
+                    provider,
+                    event_id,
+                    payload,
+                } => {
+                    let res: WebhookDeliveryWire = client
+                        .call(
+                            "webhook.trigger",
+                            &WebhookTriggerParams {
+                                app_id: app,
+                                provider,
+                                event_type: event,
+                                event_id,
+                                payload_json: payload,
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!(
+                            "Webhook [{}] {} ({}) -> HTTP {} in {:.1}ms",
+                            res.provider,
+                            res.event_type,
+                            res.event_id,
+                            res.status_code,
+                            res.duration_ms
+                        );
+                    }
+                    Ok(if (200..300).contains(&res.status_code) {
+                        0
+                    } else {
+                        2
+                    })
+                }
+                WebhookAction::Logs { app, limit } => {
+                    let res: WebhookLogsResult = client
+                        .call(
+                            "webhook.logs",
+                            &WebhookLogsParams {
+                                app_id: app,
+                                limit: Some(limit),
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        for d in res.deliveries {
+                            println!(
+                                "{} [{}] {} -> HTTP {} ({})",
+                                d.event_id, d.provider, d.event_type, d.status_code, d.target_url
+                            );
+                        }
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Commands::Tunnel {
+            action: TunnelAction::Open { app, service },
+        } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let res: TunnelOpenResult = client
+                .call(
+                    "tunnel.open",
+                    &TunnelOpenParams {
+                        app_id: app,
+                        service,
+                    },
+                )
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                println!(
+                    "Sandbox tunnel ready ({}:{}) -> {}",
+                    res.service, res.local_port, res.public_url
+                );
+            }
+            Ok(0)
+        }
+        Commands::Preview {
+            action: PreviewAction::Act { app, journey },
+        } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            let res: PreviewActResult = client
+                .call(
+                    "preview.act",
+                    &PreviewActParams {
+                        app_id: app,
+                        journey,
+                    },
+                )
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string(&res)?);
+            } else {
+                println!(
+                    "Preview journey passed={} order={:?} status={:?} stock={}->{} mail={}",
+                    res.passed,
+                    res.order_id,
+                    res.order_status,
+                    res.stock_before,
+                    res.stock_after_double_webhook,
+                    res.mail_outbox_count
+                );
+                for s in &res.steps {
+                    println!(
+                        "  [{}] {}: {}",
+                        if s.passed { "ok" } else { "FAIL" },
+                        s.step,
+                        s.detail
+                    );
+                }
+            }
+            Ok(if res.passed { 0 } else { 2 })
+        }
+        Commands::Token { action } => {
+            let mut client = DaemonClient::connect_or_spawn(&default_client_opts(home)).await?;
+            match action {
+                TokenAction::Create {
+                    label,
+                    workspace,
+                    toolsets,
+                    profile,
+                } => {
+                    let allowed_toolsets: Option<Vec<Toolset>> = match toolsets {
+                        Some(ref raw) => {
+                            let set = parse_toolsets_arg(Some(raw))?;
+                            Some(set.into_iter().collect())
+                        }
+                        None => None,
+                    };
+                    let res: ScopedTokenCreateResult = client
+                        .call(
+                            "token.create",
+                            &ScopedTokenCreateParams {
+                                label,
+                                workspace_root: workspace,
+                                allowed_toolsets,
+                                profile: profile.into(),
+                            },
+                        )
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!(
+                            "Created scoped token {} ({}) for workspace {}\n  token: {}",
+                            res.token_id, res.label, res.workspace_root, res.token
+                        );
+                    }
+                    Ok(0)
+                }
+                TokenAction::Ls => {
+                    let res: ScopedTokensListResult =
+                        client.call("token.list", &EmptyParams::default()).await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        for t in res.tokens {
+                            println!(
+                                "{} [{}] {:?} -> {}",
+                                t.token_id, t.label, t.profile, t.workspace_root
+                            );
+                        }
+                    }
+                    Ok(0)
+                }
+                TokenAction::Revoke { token_id } => {
+                    let res: ScopedTokenRevokeResult = client
+                        .call("token.revoke", &ScopedTokenRevokeParams { token_id })
+                        .await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&res)?);
+                    } else {
+                        println!("Revoked={}", res.revoked);
+                    }
+                    Ok(0)
+                }
+            }
         }
         _ => unreachable!("handled in execute_cli"),
     }

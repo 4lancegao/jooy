@@ -1,0 +1,5253 @@
+{
+  "info": {
+    "license": {
+      "name": "Apache-2.0"
+    },
+    "title": "Jooy Headless Engine OpenRPC API",
+    "version": "1.2"
+  },
+  "methods": [
+    {
+      "name": "system.ping",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "echo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "title": "PingParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ProtocolVersion": {
+              "properties": {
+                "major": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "minor": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "major",
+                "minor"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "daemon_pid": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "echo": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pong": {
+              "type": "boolean"
+            },
+            "protocol": {
+              "$ref": "#/$defs/ProtocolVersion"
+            }
+          },
+          "required": [
+            "pong",
+            "daemon_pid",
+            "protocol"
+          ],
+          "title": "PingResult",
+          "type": "object"
+        }
+      },
+      "summary": "Check daemon liveness and round-trip IPC latency.",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "system.info",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ProtocolVersion": {
+              "properties": {
+                "major": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "minor": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "major",
+                "minor"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "arch": {
+              "type": "string"
+            },
+            "ipc_endpoint": {
+              "type": "string"
+            },
+            "jooy_home": {
+              "type": "string"
+            },
+            "os": {
+              "type": "string"
+            },
+            "protocol": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "registered_commands": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "protocol",
+            "os",
+            "arch",
+            "jooy_home",
+            "ipc_endpoint",
+            "registered_commands"
+          ],
+          "title": "SystemInfoResult",
+          "type": "object"
+        }
+      },
+      "summary": "Inspect daemon runtime environment, version, and paths.",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "system.doctor",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "fix": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "title": "DoctorParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "DoctorCheckWire": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "status",
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "checks": {
+              "items": {
+                "$ref": "#/$defs/DoctorCheckWire"
+              },
+              "type": "array"
+            },
+            "healthy": {
+              "type": "boolean"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "healthy",
+            "checks",
+            "warnings"
+          ],
+          "title": "DoctorResult",
+          "type": "object"
+        }
+      },
+      "summary": "Run environment health checks across Node runtime, git2, pnpm-store, browser, and secret store.",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "system.shutdown",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "stopping": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "stopping"
+          ],
+          "title": "ShutdownResult",
+          "type": "object"
+        }
+      },
+      "summary": "Gracefully stop the user daemon and managed dev servers.",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "templates.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "TemplateSummary": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "domain": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "domain",
+                "description"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "templates": {
+              "items": {
+                "$ref": "#/$defs/TemplateSummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "templates"
+          ],
+          "title": "TemplatesListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List built-in starter and fullstack templates.",
+      "tags": [
+        {
+          "name": "apps"
+        }
+      ]
+    },
+    {
+      "name": "apps.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "AppSummary": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "primary_preview_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "slug",
+                "name",
+                "path",
+                "status"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "apps": {
+              "items": {
+                "$ref": "#/$defs/AppSummary"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "apps"
+          ],
+          "title": "AppsListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List managed applications in the current workspace.",
+      "tags": [
+        {
+          "name": "apps"
+        }
+      ]
+    },
+    {
+      "name": "app.create",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "pack": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pack_params": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": null,
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "slug": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "template": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "title": "AppCreateParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "head_commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "pack": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "primary_preview_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slug": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "template": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "slug",
+            "name",
+            "path",
+            "template",
+            "status"
+          ],
+          "title": "AppDetailResult",
+          "type": "object"
+        }
+      },
+      "summary": "Scaffold a new application from a built-in template with embedded git2 history.",
+      "tags": [
+        {
+          "name": "apps"
+        }
+      ]
+    },
+    {
+      "name": "app.get",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "head_commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "pack": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "primary_preview_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slug": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "template": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "slug",
+            "name",
+            "path",
+            "template",
+            "status"
+          ],
+          "title": "AppDetailResult",
+          "type": "object"
+        }
+      },
+      "summary": "Inspect details and live preview status for one application.",
+      "tags": [
+        {
+          "name": "apps"
+        }
+      ]
+    },
+    {
+      "name": "app.import",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "AppImportParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "head_commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "pack": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "primary_preview_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slug": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "template": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "slug",
+            "name",
+            "path",
+            "template",
+            "status"
+          ],
+          "title": "AppDetailResult",
+          "type": "object"
+        }
+      },
+      "summary": "Import an existing project directory into Jooy management.",
+      "tags": [
+        {
+          "name": "apps"
+        }
+      ]
+    },
+    {
+      "name": "app.delete",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "purge": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppDeleteParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "purged": {
+              "type": "boolean"
+            },
+            "slug": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "slug",
+            "purged"
+          ],
+          "title": "AppDeleteResult",
+          "type": "object"
+        }
+      },
+      "summary": "Remove an application from Jooy (optionally purging files on disk).",
+      "tags": [
+        {
+          "name": "danger"
+        }
+      ]
+    },
+    {
+      "name": "app.run",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "EnvProfile": {
+                "enum": [
+                  "sandbox",
+                  "live"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "profile": {
+                "$ref": "#/$defs/EnvProfile",
+                "default": "sandbox"
+              },
+              "timeout_secs": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "wait_ready": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppRunParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            },
+            "ServiceRuntimeWire": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "pid": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "preview_role": {
+                  "type": "string"
+                },
+                "preview_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "upstream_port": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "kind",
+                "preview_role"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "primary_preview_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profile": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EnvProfile"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "services": {
+              "items": {
+                "$ref": "#/$defs/ServiceRuntimeWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "app_id",
+            "running",
+            "services"
+          ],
+          "title": "AppStatusResult",
+          "type": "object"
+        }
+      },
+      "summary": "Start all services of an application in topological dependency order.",
+      "tags": [
+        {
+          "name": "runtime"
+        }
+      ]
+    },
+    {
+      "name": "app.stop",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "stopped": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "app_id",
+            "stopped"
+          ],
+          "title": "AppStopResult",
+          "type": "object"
+        }
+      },
+      "summary": "Stop all running services and preview proxies for an application.",
+      "tags": [
+        {
+          "name": "runtime"
+        }
+      ]
+    },
+    {
+      "name": "app.restart",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "EnvProfile": {
+                "enum": [
+                  "sandbox",
+                  "live"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "profile": {
+                "$ref": "#/$defs/EnvProfile",
+                "default": "sandbox"
+              },
+              "timeout_secs": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "wait_ready": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppRunParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            },
+            "ServiceRuntimeWire": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "pid": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "preview_role": {
+                  "type": "string"
+                },
+                "preview_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "upstream_port": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "kind",
+                "preview_role"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "primary_preview_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profile": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EnvProfile"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "services": {
+              "items": {
+                "$ref": "#/$defs/ServiceRuntimeWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "app_id",
+            "running",
+            "services"
+          ],
+          "title": "AppStatusResult",
+          "type": "object"
+        }
+      },
+      "summary": "Restart all services of an application cleanly.",
+      "tags": [
+        {
+          "name": "runtime"
+        }
+      ]
+    },
+    {
+      "name": "app.status",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            },
+            "ServiceRuntimeWire": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "pid": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "preview_role": {
+                  "type": "string"
+                },
+                "preview_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "upstream_port": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "kind",
+                "preview_role"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "primary_preview_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profile": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EnvProfile"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "services": {
+              "items": {
+                "$ref": "#/$defs/ServiceRuntimeWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "app_id",
+            "running",
+            "services"
+          ],
+          "title": "AppStatusResult",
+          "type": "object"
+        }
+      },
+      "summary": "Query live multi-service PIDs, upstream ports, and preview proxy URLs.",
+      "tags": [
+        {
+          "name": "runtime"
+        }
+      ]
+    },
+    {
+      "name": "logs.read",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "level": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "limit": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "service": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since_cursor": {
+                "default": 0.0,
+                "format": "double",
+                "type": "number"
+              },
+              "source": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "LogsReadParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "LogEntryWire": {
+              "properties": {
+                "cursor": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "level": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "service": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "timestamp_ms": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "cursor",
+                "timestamp_ms",
+                "service",
+                "source",
+                "level",
+                "message"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/LogEntryWire"
+              },
+              "type": "array"
+            },
+            "next_cursor": {
+              "format": "double",
+              "type": "number"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "entries",
+            "next_cursor",
+            "truncated"
+          ],
+          "title": "LogsReadResult",
+          "type": "object"
+        }
+      },
+      "summary": "Read redacted dev-server, browser console, mail, and webhook logs incrementally by cursor.",
+      "tags": [
+        {
+          "name": "observe"
+        }
+      ]
+    },
+    {
+      "name": "problems.check",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "DiagnosticProblemWire": {
+              "properties": {
+                "code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "column": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "file": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "line": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "suite": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "suite",
+                "severity",
+                "message"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "error_count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "problems": {
+              "items": {
+                "$ref": "#/$defs/DiagnosticProblemWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "app_id",
+            "error_count",
+            "problems"
+          ],
+          "title": "ProblemsCheckResult",
+          "type": "object"
+        }
+      },
+      "summary": "Run static TypeScript/syntax diagnostics and client bundle secret leak scans.",
+      "tags": [
+        {
+          "name": "observe"
+        }
+      ]
+    },
+    {
+      "name": "preview.snapshot",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "route_path": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "PreviewSnapshotParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "DomNodeWire": {
+              "properties": {
+                "href": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "role": {
+                  "type": "string"
+                },
+                "source_loc": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tag",
+                "role",
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "nodes": {
+              "items": {
+                "$ref": "#/$defs/DomNodeWire"
+              },
+              "type": "array"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url",
+            "nodes"
+          ],
+          "title": "PreviewSnapshotResult",
+          "type": "object"
+        }
+      },
+      "summary": "Capture a compact semantic DOM / Accessibility tree with data-jooy-loc source coordinates.",
+      "tags": [
+        {
+          "name": "observe"
+        }
+      ]
+    },
+    {
+      "name": "preview.screenshot",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "height": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "output_path": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "route_path": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "width": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "PreviewScreenshotParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "bytes": {
+              "format": "double",
+              "type": "number"
+            },
+            "height": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "type": "string"
+            },
+            "width": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "bytes",
+            "width",
+            "height"
+          ],
+          "title": "PreviewScreenshotResult",
+          "type": "object"
+        }
+      },
+      "summary": "Capture a real headless browser PNG screenshot of the running preview.",
+      "tags": [
+        {
+          "name": "observe"
+        }
+      ]
+    },
+    {
+      "name": "versions.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "limit": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "VersionsListParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "CommitInfoWire": {
+              "properties": {
+                "actor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sha": {
+                  "type": "string"
+                },
+                "short_sha": {
+                  "type": "string"
+                },
+                "snapshot_ref": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "timestamp_secs": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "turn_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "sha",
+                "short_sha",
+                "summary",
+                "timestamp_secs"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "commits": {
+              "items": {
+                "$ref": "#/$defs/CommitInfoWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "commits"
+          ],
+          "title": "VersionsListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List local version commits, actors, and linked database snapshots.",
+      "tags": [
+        {
+          "name": "versions"
+        }
+      ]
+    },
+    {
+      "name": "version.checkpoint",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "message"
+            ],
+            "title": "VersionCheckpointParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "commit_sha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "created": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "created"
+          ],
+          "title": "VersionCheckpointResult",
+          "type": "object"
+        }
+      },
+      "summary": "Create a local git2 commit and coordinated database snapshot.",
+      "tags": [
+        {
+          "name": "versions"
+        }
+      ]
+    },
+    {
+      "name": "version.diff",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "from_rev": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "to_rev": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "VersionDiffParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "diff": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "diff"
+          ],
+          "title": "VersionDiffResult",
+          "type": "object"
+        }
+      },
+      "summary": "Inspect unified diff between two commits or working directory.",
+      "tags": [
+        {
+          "name": "versions"
+        }
+      ]
+    },
+    {
+      "name": "version.revert",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "target_rev": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "target_rev"
+            ],
+            "title": "VersionRevertParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "autosave_commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_restored": {
+              "type": "boolean"
+            },
+            "revert_commit": {
+              "type": "string"
+            },
+            "target_commit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "revert_commit",
+            "target_commit",
+            "db_restored"
+          ],
+          "title": "VersionRevertResult",
+          "type": "object"
+        }
+      },
+      "summary": "Non-destructively revert code and linked database snapshot to a target commit (auto-saving dirty files first).",
+      "tags": [
+        {
+          "name": "versions"
+        }
+      ]
+    },
+    {
+      "name": "env.schema",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "EnvProfile": {
+                "enum": [
+                  "sandbox",
+                  "live"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "profile": {
+                "$ref": "#/$defs/EnvProfile",
+                "default": "sandbox"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "EnvSchemaParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            },
+            "EnvVarSchemaItem": {
+              "properties": {
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "is_configured": {
+                  "type": "boolean"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "secret": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "required",
+                "secret",
+                "is_configured"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/EnvProfile"
+            },
+            "variables": {
+              "items": {
+                "$ref": "#/$defs/EnvVarSchemaItem"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "app_id",
+            "profile",
+            "variables"
+          ],
+          "title": "EnvSchemaResult",
+          "type": "object"
+        }
+      },
+      "summary": "Inspect required environment variable names and binding status without exposing secret values.",
+      "tags": [
+        {
+          "name": "apps"
+        }
+      ]
+    },
+    {
+      "name": "env.set_secret",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "EnvProfile": {
+                "enum": [
+                  "sandbox",
+                  "live"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "profile": {
+                "$ref": "#/$defs/EnvProfile",
+                "default": "sandbox"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "key",
+              "value"
+            ],
+            "title": "EnvSetSecretParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "saved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "saved"
+          ],
+          "title": "EnvSetSecretResult",
+          "type": "object"
+        }
+      },
+      "summary": "Store an application secret in the OS Keychain / encrypted vault.",
+      "tags": [
+        {
+          "name": "danger"
+        }
+      ]
+    },
+    {
+      "name": "vault.unlock",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "passphrase": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "passphrase"
+            ],
+            "title": "VaultUnlockParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "unlocked": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "unlocked"
+          ],
+          "title": "VaultUnlockResult",
+          "type": "object"
+        }
+      },
+      "summary": "Unlock the Argon2id + ChaCha20-Poly1305 headless secret vault in daemon memory.",
+      "tags": [
+        {
+          "name": "danger"
+        }
+      ]
+    },
+    {
+      "name": "preview.selection_get",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ComponentSelectionWire": {
+              "properties": {
+                "app_id": {
+                  "type": "string"
+                },
+                "column": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "snippet": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tag": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updated_at_ms": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "app_id",
+                "file",
+                "line",
+                "column",
+                "updated_at_ms"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "selection": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ComponentSelectionWire"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "app_id"
+          ],
+          "title": "PreviewSelectionGetResult",
+          "type": "object"
+        }
+      },
+      "summary": "Read the UI component currently selected by the user in Jooy Preview (`data-jooy-loc`).",
+      "tags": [
+        {
+          "name": "observe"
+        }
+      ]
+    },
+    {
+      "name": "preview.selection_set",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "column": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "snippet": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tag": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id",
+              "file",
+              "line",
+              "column"
+            ],
+            "title": "PreviewSelectionSetParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ComponentSelectionWire": {
+              "properties": {
+                "app_id": {
+                  "type": "string"
+                },
+                "column": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "snippet": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tag": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updated_at_ms": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "app_id",
+                "file",
+                "line",
+                "column",
+                "updated_at_ms"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "selection": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ComponentSelectionWire"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "app_id"
+          ],
+          "title": "PreviewSelectionGetResult",
+          "type": "object"
+        }
+      },
+      "summary": "Update the active UI component selection from the preview inspector.",
+      "tags": [
+        {
+          "name": "observe"
+        }
+      ]
+    },
+    {
+      "name": "files.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "sub_dir": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "FilesListParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "FileEntryWire": {
+              "properties": {
+                "is_dir": {
+                  "type": "boolean"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path",
+                "is_dir",
+                "size_bytes"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "files": {
+              "items": {
+                "$ref": "#/$defs/FileEntryWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "files"
+          ],
+          "title": "FilesListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List files inside an application's sandboxed root directory.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "file.read",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "path"
+            ],
+            "title": "FileReadParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ],
+          "title": "FileReadResult",
+          "type": "object"
+        }
+      },
+      "summary": "Read a UTF-8 file strictly inside an application's sandboxed root directory.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "code.search",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "max_results": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "query"
+            ],
+            "title": "CodeSearchParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "CodeSearchMatchWire": {
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file",
+                "line",
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "matches": {
+              "items": {
+                "$ref": "#/$defs/CodeSearchMatchWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "matches"
+          ],
+          "title": "CodeSearchResult",
+          "type": "object"
+        }
+      },
+      "summary": "Search source files inside an application's sandboxed root directory.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "file.write",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "path",
+              "content"
+            ],
+            "title": "FileWriteParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "written": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "written"
+          ],
+          "title": "FileWriteResult",
+          "type": "object"
+        }
+      },
+      "summary": "Create or overwrite a file strictly inside an application's sandboxed root directory.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "file.edit",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "replacement": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "path",
+              "target",
+              "replacement"
+            ],
+            "title": "FileEditParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "replacements": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "replacements"
+          ],
+          "title": "FileEditResult",
+          "type": "object"
+        }
+      },
+      "summary": "Replace an exact string occurrence inside a sandboxed application file.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "file.rename",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "from_path": {
+                "type": "string"
+              },
+              "to_path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "from_path",
+              "to_path"
+            ],
+            "title": "FileRenameParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "renamed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "renamed"
+          ],
+          "title": "FileRenameResult",
+          "type": "object"
+        }
+      },
+      "summary": "Move or rename a file strictly inside an application's sandboxed root directory.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "file.delete",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "path"
+            ],
+            "title": "FileDeleteParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "deleted": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "deleted"
+          ],
+          "title": "FileDeleteResult",
+          "type": "object"
+        }
+      },
+      "summary": "Delete a file or subdirectory inside an application's sandboxed root directory.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "deps.add",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "dev": {
+                "default": false,
+                "type": "boolean"
+              },
+              "dry_run": {
+                "default": false,
+                "type": "boolean"
+              },
+              "packages": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "app_id",
+              "packages"
+            ],
+            "title": "DepsAddParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "argv": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "installed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "installed",
+            "argv"
+          ],
+          "title": "DepsAddResult",
+          "type": "object"
+        }
+      },
+      "summary": "Install validated npm packages into an application without shell execution.",
+      "tags": [
+        {
+          "name": "files"
+        }
+      ]
+    },
+    {
+      "name": "models.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ModelInfoWire": {
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "provider",
+                "display_name",
+                "source",
+                "available"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "models": {
+              "items": {
+                "$ref": "#/$defs/ModelInfoWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "models"
+          ],
+          "title": "ModelsListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List configured cloud BYOK, subscription, and local (Ollama / LM Studio / vLLM) models.",
+      "tags": [
+        {
+          "name": "agent"
+        }
+      ]
+    },
+    {
+      "name": "chats.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ChatSummaryWire": {
+              "properties": {
+                "app_id": {
+                  "type": "string"
+                },
+                "created_at_ms": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "app_id",
+                "title",
+                "created_at_ms"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "chats": {
+              "items": {
+                "$ref": "#/$defs/ChatSummaryWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "chats"
+          ],
+          "title": "ChatsListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List agent conversation threads for an application.",
+      "tags": [
+        {
+          "name": "agent"
+        }
+      ]
+    },
+    {
+      "name": "chat.send",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "ChatMode": {
+                "enum": [
+                  "build",
+                  "ask",
+                  "plan"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "chat_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "$ref": "#/$defs/ChatMode",
+                "default": "build"
+              },
+              "model": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "provider": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "wait": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "app_id",
+              "prompt"
+            ],
+            "title": "ChatSendParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ChatMode": {
+              "enum": [
+                "build",
+                "ask",
+                "plan"
+              ],
+              "type": "string"
+            },
+            "TurnToolCallWire": {
+              "properties": {
+                "status": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "tool_name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tool_name",
+                "summary",
+                "status"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "chat_id": {
+              "type": "string"
+            },
+            "commit_sha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "files_changed": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "$ref": "#/$defs/ChatMode"
+            },
+            "status": {
+              "type": "string"
+            },
+            "summary": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_calls": {
+              "items": {
+                "$ref": "#/$defs/TurnToolCallWire"
+              },
+              "type": "array"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "turn_id",
+            "chat_id",
+            "app_id",
+            "mode",
+            "status",
+            "files_changed",
+            "tool_calls"
+          ],
+          "title": "TurnStatusResult",
+          "type": "object"
+        }
+      },
+      "summary": "Delegate an application task (`build` / `ask` / `plan`) to Jooy's built-in `pi` coding agent.",
+      "tags": [
+        {
+          "name": "agent"
+        }
+      ]
+    },
+    {
+      "name": "turn.status",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "turn_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "turn_id"
+            ],
+            "title": "TurnIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ChatMode": {
+              "enum": [
+                "build",
+                "ask",
+                "plan"
+              ],
+              "type": "string"
+            },
+            "TurnToolCallWire": {
+              "properties": {
+                "status": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "tool_name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tool_name",
+                "summary",
+                "status"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "chat_id": {
+              "type": "string"
+            },
+            "commit_sha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "files_changed": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "$ref": "#/$defs/ChatMode"
+            },
+            "status": {
+              "type": "string"
+            },
+            "summary": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_calls": {
+              "items": {
+                "$ref": "#/$defs/TurnToolCallWire"
+              },
+              "type": "array"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "turn_id",
+            "chat_id",
+            "app_id",
+            "mode",
+            "status",
+            "files_changed",
+            "tool_calls"
+          ],
+          "title": "TurnStatusResult",
+          "type": "object"
+        }
+      },
+      "summary": "Poll progress, tool calls, modified files, and resulting commit for an agent turn.",
+      "tags": [
+        {
+          "name": "agent"
+        }
+      ]
+    },
+    {
+      "name": "turn.cancel",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "turn_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "turn_id"
+            ],
+            "title": "TurnIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "cancelled": {
+              "type": "boolean"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "turn_id",
+            "cancelled"
+          ],
+          "title": "TurnCancelResult",
+          "type": "object"
+        }
+      },
+      "summary": "Abort an in-progress built-in `pi` agent turn.",
+      "tags": [
+        {
+          "name": "agent"
+        }
+      ]
+    },
+    {
+      "name": "policy.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "PolicyDecision": {
+              "enum": [
+                "allow",
+                "ask",
+                "deny"
+              ],
+              "type": "string"
+            },
+            "PolicyRuleWire": {
+              "properties": {
+                "client_name": {
+                  "type": "string"
+                },
+                "decision": {
+                  "$ref": "#/$defs/PolicyDecision"
+                },
+                "env_profile": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "tool_name": {
+                  "type": "string"
+                },
+                "updated_at_ms": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "role",
+                "client_name",
+                "tool_name",
+                "env_profile",
+                "decision",
+                "updated_at_ms"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "rules": {
+              "items": {
+                "$ref": "#/$defs/PolicyRuleWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "rules"
+          ],
+          "title": "PolicyListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List configured client authorization policy rules.",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "policy.set",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "EnvProfile": {
+                "enum": [
+                  "sandbox",
+                  "live"
+                ],
+                "type": "string"
+              },
+              "PolicyDecision": {
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "client_name": {
+                "type": "string"
+              },
+              "decision": {
+                "$ref": "#/$defs/PolicyDecision"
+              },
+              "profile": {
+                "$ref": "#/$defs/EnvProfile",
+                "default": "sandbox"
+              },
+              "role": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tool_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "client_name",
+              "tool_name",
+              "decision"
+            ],
+            "title": "PolicySetParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "PolicyDecision": {
+              "enum": [
+                "allow",
+                "ask",
+                "deny"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "effective_decision": {
+              "$ref": "#/$defs/PolicyDecision"
+            },
+            "saved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "saved",
+            "effective_decision"
+          ],
+          "title": "PolicySetResult",
+          "type": "object"
+        }
+      },
+      "summary": "Grant or deny a tool permission rule for a client (`X-live` remains capped at `ask`).",
+      "tags": [
+        {
+          "name": "danger"
+        }
+      ]
+    },
+    {
+      "name": "policy.reset",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "removed_rules": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "removed_rules"
+          ],
+          "title": "PolicyResetResult",
+          "type": "object"
+        }
+      },
+      "summary": "Reset custom authorization rules back to Jooy's default risk matrix.",
+      "tags": [
+        {
+          "name": "danger"
+        }
+      ]
+    },
+    {
+      "name": "consent.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "ClientRole": {
+              "enum": [
+                "gui",
+                "cli",
+                "mcp",
+                "pi_session",
+                "http_scoped"
+              ],
+              "type": "string"
+            },
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            },
+            "PendingConsentWire": {
+              "properties": {
+                "client_name": {
+                  "type": "string"
+                },
+                "client_role": {
+                  "$ref": "#/$defs/ClientRole"
+                },
+                "created_at_ms": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "profile": {
+                  "$ref": "#/$defs/EnvProfile"
+                },
+                "request_id": {
+                  "type": "string"
+                },
+                "risk": {
+                  "$ref": "#/$defs/RiskLevel"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "tool_name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "request_id",
+                "client_role",
+                "client_name",
+                "tool_name",
+                "risk",
+                "profile",
+                "summary",
+                "created_at_ms"
+              ],
+              "type": "object"
+            },
+            "RiskLevel": {
+              "enum": [
+                "R",
+                "W",
+                "D",
+                "X-sandbox",
+                "X-live"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "pending": {
+              "items": {
+                "$ref": "#/$defs/PendingConsentWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "pending"
+          ],
+          "title": "ConsentListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List pending interactive consent requests awaiting privileged GUI approval.",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "consent.respond",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "ConsentDecisionScope": {
+                "enum": [
+                  "allow_once",
+                  "allow_session",
+                  "allow_always",
+                  "deny"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/$defs/ConsentDecisionScope"
+              }
+            },
+            "required": [
+              "request_id",
+              "scope"
+            ],
+            "title": "ConsentRespondParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "resolved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "resolved"
+          ],
+          "title": "ConsentRespondResult",
+          "type": "object"
+        }
+      },
+      "summary": "Approve or deny a pending consent prompt from the privileged GUI.",
+      "tags": [
+        {
+          "name": "danger"
+        }
+      ]
+    },
+    {
+      "name": "models.set_key",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "api_key": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "api_key"
+            ],
+            "title": "ModelSetKeyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "saved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "provider",
+            "saved"
+          ],
+          "title": "ModelSetKeyResult",
+          "type": "object"
+        }
+      },
+      "summary": "Store a BYOK provider API key in Jooy's local SecretStore.",
+      "tags": [
+        {
+          "name": "agent"
+        }
+      ]
+    },
+    {
+      "name": "git.remote.connect",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "create_github_repo": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "github_api_base": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "private": {
+                "default": false,
+                "type": "boolean"
+              },
+              "remote_name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "remote_url": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "GitRemoteConnectParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "github_html_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "remote_name": {
+              "type": "string"
+            },
+            "remote_url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "remote_name",
+            "remote_url"
+          ],
+          "title": "GitRemoteConnectResult",
+          "type": "object"
+        }
+      },
+      "summary": "Connect a Git remote URL or create a new GitHub repository (`git` + `git2` fallback).",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "git.branch",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "checkout": {
+                "default": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "app_id",
+              "branch"
+            ],
+            "title": "GitBranchParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "branch": {
+              "type": "string"
+            },
+            "checked_out": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "branch",
+            "checked_out"
+          ],
+          "title": "GitBranchResult",
+          "type": "object"
+        }
+      },
+      "summary": "Create or switch a local Git branch inside an application repository via `git2`.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "git.sync",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "GitSyncAction": {
+                "enum": [
+                  "status",
+                  "push",
+                  "pull"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "action": {
+                "$ref": "#/$defs/GitSyncAction",
+                "default": "status"
+              },
+              "app_id": {
+                "type": "string"
+              },
+              "branch": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prefer_system_git": {
+                "default": true,
+                "type": "boolean"
+              },
+              "remote_name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "GitSyncParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "ahead": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "behind": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "conflict_files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "dirty": {
+              "type": "boolean"
+            },
+            "has_conflicts": {
+              "type": "boolean"
+            },
+            "local_head": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "remote_head": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "remote_name": {
+              "type": "string"
+            },
+            "remote_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "transport_used": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "transport_used",
+            "remote_name",
+            "branch",
+            "dirty",
+            "has_conflicts",
+            "conflict_files",
+            "ahead",
+            "behind"
+          ],
+          "title": "GitSyncResult",
+          "type": "object"
+        }
+      },
+      "summary": "Inspect Git sync/conflict status or push/pull commits (`system git` first + vendored `git2` fallback).",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "deploy.preview",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "DeployTarget": {
+                "enum": [
+                  "vercel",
+                  "docker-compose"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "api_base": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "app_id": {
+                "type": "string"
+              },
+              "project_name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target": {
+                "$ref": "#/$defs/DeployTarget",
+                "default": "vercel"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "DeployParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/EnvProfile"
+            },
+            "services_exported": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "type": "string"
+            },
+            "url_or_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app_id",
+            "target",
+            "profile",
+            "url_or_path"
+          ],
+          "title": "DeployResult",
+          "type": "object"
+        }
+      },
+      "summary": "Run mandatory `bundle-secrets` scan and deploy a Sandbox Preview (Vercel Preview or Docker Compose export).",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "deploy.production",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "DeployTarget": {
+                "enum": [
+                  "vercel",
+                  "docker-compose"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "api_base": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "app_id": {
+                "type": "string"
+              },
+              "project_name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target": {
+                "$ref": "#/$defs/DeployTarget",
+                "default": "vercel"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "DeployParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/EnvProfile"
+            },
+            "services_exported": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "type": "string"
+            },
+            "url_or_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app_id",
+            "target",
+            "profile",
+            "url_or_path"
+          ],
+          "title": "DeployResult",
+          "type": "object"
+        }
+      },
+      "summary": "Run mandatory `bundle-secrets` scan and deploy to Production (`X-live`, always requires human approval).",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "packs.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "PackSummaryWire": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "domain": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "modules": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "version",
+                "domain",
+                "description",
+                "source",
+                "modules"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "packs": {
+              "items": {
+                "$ref": "#/$defs/PackSummaryWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "packs"
+          ],
+          "title": "PacksListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List built-in, installed, and private-registry Domain Packs (`jooy.pack.toml`).",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "pack.install",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "register_source_name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "title": "PackInstallParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "PackSummaryWire": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "domain": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "modules": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "version",
+                "domain",
+                "description",
+                "source",
+                "modules"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "pack": {
+              "$ref": "#/$defs/PackSummaryWire"
+            }
+          },
+          "required": [
+            "pack"
+          ],
+          "title": "PackInstallResult",
+          "type": "object"
+        }
+      },
+      "summary": "Install an external Domain Pack from a local directory or Git URL into `~/.jooy/packs`.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "module.add",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "module_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "module_id"
+            ],
+            "title": "ModuleAddParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "commit_sha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "module_id": {
+              "type": "string"
+            },
+            "modules": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "app_id",
+            "module_id",
+            "modules"
+          ],
+          "title": "ModuleAddResult",
+          "type": "object"
+        }
+      },
+      "summary": "Assemble a Feature Module (`payments/stripe`, `catalog/shopify-headless`, etc.) into an application.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "db.migrate",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "app_id": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app_id",
+            "action",
+            "message"
+          ],
+          "title": "DbActionResult",
+          "type": "object"
+        }
+      },
+      "summary": "Run database schema migrations for an application (`M6-T02`).",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "db.seed",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "AppIdParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "app_id": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app_id",
+            "action",
+            "message"
+          ],
+          "title": "DbActionResult",
+          "type": "object"
+        }
+      },
+      "summary": "Seed sample domain data (e.g. 20 multi-variant SKUs & local media) into the application database.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "webhook.trigger",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "event_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "event_type": {
+                "type": "string"
+              },
+              "payload_json": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "app_id",
+              "provider",
+              "event_type"
+            ],
+            "title": "WebhookTriggerParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "duration_ms": {
+              "format": "double",
+              "type": "number"
+            },
+            "event_id": {
+              "type": "string"
+            },
+            "event_type": {
+              "type": "string"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "response_preview": {
+              "type": "string"
+            },
+            "status_code": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "target_url": {
+              "type": "string"
+            },
+            "timestamp_ms": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "event_id",
+            "provider",
+            "event_type",
+            "target_url",
+            "status_code",
+            "duration_ms",
+            "response_preview",
+            "timestamp_ms"
+          ],
+          "title": "WebhookDeliveryWire",
+          "type": "object"
+        }
+      },
+      "summary": "Deliver a cryptographically-signed simulated webhook (`Stripe`, `Shopify`, or `Generic HMAC`) to a running service.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "webhook.logs",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "limit": {
+                "default": null,
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "WebhookLogsParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "WebhookDeliveryWire": {
+              "properties": {
+                "duration_ms": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "event_id": {
+                  "type": "string"
+                },
+                "event_type": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "response_preview": {
+                  "type": "string"
+                },
+                "status_code": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "target_url": {
+                  "type": "string"
+                },
+                "timestamp_ms": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "event_id",
+                "provider",
+                "event_type",
+                "target_url",
+                "status_code",
+                "duration_ms",
+                "response_preview",
+                "timestamp_ms"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "deliveries": {
+              "items": {
+                "$ref": "#/$defs/WebhookDeliveryWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "app_id",
+            "deliveries"
+          ],
+          "title": "WebhookLogsResult",
+          "type": "object"
+        }
+      },
+      "summary": "Read recorded local webhook deliveries and HTTP status codes for an application.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "tunnel.open",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "service": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "TunnelOpenParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "local_port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "public_url": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "app_id",
+            "service",
+            "local_port",
+            "public_url"
+          ],
+          "title": "TunnelOpenResult",
+          "type": "object"
+        }
+      },
+      "summary": "Open an on-demand temporary HTTPS public callback tunnel (`CloudflareQuickTunnelProvider`) for a running sandbox service.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "preview.act",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "journey": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app_id"
+            ],
+            "title": "PreviewActParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "JourneyStepWire": {
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "passed": {
+                  "type": "boolean"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "step",
+                "passed",
+                "detail"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "desktop_viewport": {
+              "type": "string"
+            },
+            "mail_outbox_count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mobile_viewport": {
+              "type": "string"
+            },
+            "order_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "order_status": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "passed": {
+              "type": "boolean"
+            },
+            "seo_errors": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/JourneyStepWire"
+              },
+              "type": "array"
+            },
+            "stock_after_double_webhook": {
+              "format": "double",
+              "type": "number"
+            },
+            "stock_before": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "app_id",
+            "passed",
+            "desktop_viewport",
+            "mobile_viewport",
+            "stock_before",
+            "stock_after_double_webhook",
+            "mail_outbox_count",
+            "seo_errors",
+            "steps"
+          ],
+          "title": "PreviewActResult",
+          "type": "object"
+        }
+      },
+      "summary": "Run dual-viewport (`1440x900` + `390x844`) transaction funnel & black-box adversarial verification against the live preview.",
+      "tags": [
+        {
+          "name": "integrations"
+        }
+      ]
+    },
+    {
+      "name": "token.create",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$defs": {
+              "EnvProfile": {
+                "enum": [
+                  "sandbox",
+                  "live"
+                ],
+                "type": "string"
+              },
+              "Toolset": {
+                "enum": [
+                  "system",
+                  "apps",
+                  "runtime",
+                  "observe",
+                  "versions",
+                  "agent",
+                  "files",
+                  "integrations",
+                  "danger"
+                ],
+                "type": "string"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "allowed_toolsets": {
+                "default": null,
+                "items": {
+                  "$ref": "#/$defs/Toolset"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "profile": {
+                "$ref": "#/$defs/EnvProfile",
+                "default": "sandbox"
+              },
+              "workspace_root": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "workspace_root"
+            ],
+            "title": "ScopedTokenCreateParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            },
+            "Toolset": {
+              "enum": [
+                "system",
+                "apps",
+                "runtime",
+                "observe",
+                "versions",
+                "agent",
+                "files",
+                "integrations",
+                "danger"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "allowed_toolsets": {
+              "items": {
+                "$ref": "#/$defs/Toolset"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/EnvProfile"
+            },
+            "token": {
+              "type": "string"
+            },
+            "token_id": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "token_id",
+            "token",
+            "label",
+            "workspace_root",
+            "profile"
+          ],
+          "title": "ScopedTokenCreateResult",
+          "type": "object"
+        }
+      },
+      "summary": "Mint a workspace-scoped HTTP Bearer token bound to `workspace_root`, `allowed_toolsets`, and `env_profile` (`M6-T06`).",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "token.list",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "EmptyParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$defs": {
+            "EnvProfile": {
+              "enum": [
+                "sandbox",
+                "live"
+              ],
+              "type": "string"
+            },
+            "ScopedTokenInfoWire": {
+              "properties": {
+                "allowed_toolsets": {
+                  "items": {
+                    "$ref": "#/$defs/Toolset"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "created_at_ms": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "profile": {
+                  "$ref": "#/$defs/EnvProfile"
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "workspace_root": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "token_id",
+                "label",
+                "workspace_root",
+                "profile",
+                "created_at_ms"
+              ],
+              "type": "object"
+            },
+            "Toolset": {
+              "enum": [
+                "system",
+                "apps",
+                "runtime",
+                "observe",
+                "versions",
+                "agent",
+                "files",
+                "integrations",
+                "danger"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "tokens": {
+              "items": {
+                "$ref": "#/$defs/ScopedTokenInfoWire"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "tokens"
+          ],
+          "title": "ScopedTokensListResult",
+          "type": "object"
+        }
+      },
+      "summary": "List active workspace-scoped HTTP tokens (secret token values are never returned).",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    },
+    {
+      "name": "token.revoke",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "token_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "token_id"
+            ],
+            "title": "ScopedTokenRevokeParams",
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "revoked": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "revoked"
+          ],
+          "title": "ScopedTokenRevokeResult",
+          "type": "object"
+        }
+      },
+      "summary": "Revoke a workspace-scoped HTTP token by `token_id`.",
+      "tags": [
+        {
+          "name": "system"
+        }
+      ]
+    }
+  ],
+  "openrpc": "1.3.2"
+}

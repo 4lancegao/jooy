@@ -8,6 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use hmac::{Hmac, Mac};
 use jooy_types::EnvProfile;
 use rusqlite::Connection;
@@ -18,10 +20,12 @@ use url::Url;
 
 pub mod deploy;
 pub mod github;
+pub mod tunnel;
 
 pub use deploy::{
     ComposeExportReport, ComposeServiceInput, DockerComposeExporter, VercelDeploymentProvider,
 };
+pub use tunnel::CloudflareQuickTunnelProvider;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -264,7 +268,8 @@ impl WebhookSimulator for StripeWebhookSimulator {
             .unwrap_or_default()
             .as_secs();
         let event_id = overrides
-            .get("id")
+            .get("event_id")
+            .or_else(|| overrides.get("id"))
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("evt_sim_{ts}"));
@@ -292,6 +297,154 @@ impl WebhookSimulator for StripeWebhookSimulator {
             .send()
             .await
             .with_context(|| format!("deliver simulated webhook to {target_url}"))?;
+
+        let status_code = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let preview = if text.len() > 256 {
+            format!("{}...", &text[..256])
+        } else {
+            text
+        };
+
+        Ok(WebhookDeliveryReport {
+            event_id,
+            status_code,
+            duration_ms: started.elapsed().as_millis() as u64,
+            response_preview: preview,
+        })
+    }
+}
+
+/// Shopify-compatible base64 HMAC-SHA256 webhook simulator (`X-Shopify-Hmac-Sha256`) (`M6-T03` / `TS-INT-10`).
+#[derive(Default)]
+pub struct ShopifyWebhookSimulator {
+    client: reqwest::Client,
+}
+
+impl ShopifyWebhookSimulator {
+    pub fn compute_hmac_base64(body: &str, secret: &str) -> Result<String> {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+            .map_err(|e| anyhow::anyhow!("HMAC key error: {e}"))?;
+        mac.update(body.as_bytes());
+        Ok(BASE64_STANDARD.encode(mac.finalize().into_bytes()))
+    }
+
+    pub fn verify_hmac_base64(header_val: &str, body: &str, secret: &str) -> Result<()> {
+        let received = BASE64_STANDARD
+            .decode(header_val.trim())
+            .context("invalid base64 in X-Shopify-Hmac-Sha256")?;
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+            .map_err(|e| anyhow::anyhow!("HMAC key error: {e}"))?;
+        mac.update(body.as_bytes());
+        mac.verify_slice(&received)
+            .map_err(|_| anyhow::anyhow!("Shopify HMAC-SHA256 signature mismatch"))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl WebhookSimulator for ShopifyWebhookSimulator {
+    fn provider(&self) -> &'static str {
+        "shopify"
+    }
+
+    async fn trigger(
+        &self,
+        target_url: &Url,
+        event_name: &str,
+        overrides: Value,
+        secret: &str,
+    ) -> Result<WebhookDeliveryReport> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let event_id = overrides
+            .get("event_id")
+            .or_else(|| overrides.get("id"))
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("shp_evt_{ts}"));
+        let body = serde_json::to_string(&overrides)?;
+        let hmac_b64 = Self::compute_hmac_base64(&body, secret)?;
+
+        let started = Instant::now();
+        let resp = self
+            .client
+            .post(target_url.clone())
+            .header("content-type", "application/json")
+            .header("x-shopify-hmac-sha256", hmac_b64)
+            .header("x-shopify-topic", event_name)
+            .header("x-shopify-webhook-id", &event_id)
+            .body(body)
+            .send()
+            .await
+            .with_context(|| format!("deliver simulated Shopify webhook to {target_url}"))?;
+
+        let status_code = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let preview = if text.len() > 256 {
+            format!("{}...", &text[..256])
+        } else {
+            text
+        };
+
+        Ok(WebhookDeliveryReport {
+            event_id,
+            status_code,
+            duration_ms: started.elapsed().as_millis() as u64,
+            response_preview: preview,
+        })
+    }
+}
+
+/// Generic `sha256=<hex>` HMAC-SHA256 webhook simulator (`X-Jooy-Signature-256`) (`M6-T03`).
+#[derive(Default)]
+pub struct GenericHmacWebhookSimulator {
+    client: reqwest::Client,
+}
+
+#[async_trait]
+impl WebhookSimulator for GenericHmacWebhookSimulator {
+    fn provider(&self) -> &'static str {
+        "generic-hmac"
+    }
+
+    async fn trigger(
+        &self,
+        target_url: &Url,
+        event_name: &str,
+        overrides: Value,
+        secret: &str,
+    ) -> Result<WebhookDeliveryReport> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let event_id = overrides
+            .get("event_id")
+            .or_else(|| overrides.get("id"))
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("wh_evt_{ts}"));
+        let body = serde_json::to_string(&overrides)?;
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
+            .map_err(|e| anyhow::anyhow!("HMAC key error: {e}"))?;
+        mac.update(body.as_bytes());
+        let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+
+        let started = Instant::now();
+        let resp = self
+            .client
+            .post(target_url.clone())
+            .header("content-type", "application/json")
+            .header("x-jooy-signature-256", sig)
+            .header("x-jooy-event", event_name)
+            .header("x-jooy-delivery-id", &event_id)
+            .body(body)
+            .send()
+            .await
+            .with_context(|| format!("deliver simulated generic HMAC webhook to {target_url}"))?;
 
         let status_code = resp.status().as_u16();
         let text = resp.text().await.unwrap_or_default();
