@@ -560,17 +560,29 @@ async fn anti_rebinding_and_bearer_guard(
     next.run(req).await
 }
 
-fn normalize_canonical_for_scope(p: &Path) -> PathBuf {
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+fn strip_windows_verbatim_prefix(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        let s = c.to_string_lossy();
+        let s = p.to_string_lossy();
         if let Some(stripped) = s.strip_prefix(r"\\?\")
             && !stripped.starts_with(r"UNC\")
         {
-            return PathBuf::from(stripped.to_ascii_lowercase());
+            return PathBuf::from(stripped);
         }
-        PathBuf::from(s.to_ascii_lowercase())
+        p
+    }
+    #[cfg(not(windows))]
+    {
+        p
+    }
+}
+
+fn normalize_canonical_for_scope(p: &Path) -> PathBuf {
+    let c =
+        strip_windows_verbatim_prefix(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+    #[cfg(windows)]
+    {
+        PathBuf::from(c.to_string_lossy().to_ascii_lowercase())
     }
     #[cfg(not(windows))]
     {
@@ -3208,7 +3220,8 @@ async fn handle_authenticated_command(
             if let Err(err) = std::fs::create_dir_all(&ws_raw) {
                 return map_domain_error(req.id, err.into());
             }
-            let ws_canon = std::fs::canonicalize(&ws_raw).unwrap_or(ws_raw);
+            let ws_canon =
+                strip_windows_verbatim_prefix(std::fs::canonicalize(&ws_raw).unwrap_or(ws_raw));
             let token_id = format!("tok_{}", &generate_hex_token()[..12]);
             let token = format!("jst_{}", generate_hex_token());
             let record = ScopedTokenRecord {

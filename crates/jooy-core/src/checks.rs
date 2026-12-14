@@ -176,7 +176,24 @@ impl CheckProvider for TypeScriptAndSyntaxCheckProvider {
     }
 
     async fn run(&self, app: &AppContext) -> Result<Vec<DiagnosticProblem>> {
-        let root = PathBuf::from(&app.root_dir);
+        let root = {
+            let raw = PathBuf::from(&app.root_dir);
+            #[cfg(windows)]
+            {
+                let s = raw.to_string_lossy();
+                if let Some(stripped) = s.strip_prefix(r"\\?\")
+                    && !stripped.starts_with(r"UNC\")
+                {
+                    PathBuf::from(stripped)
+                } else {
+                    raw
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                raw
+            }
+        };
         let mut problems = Vec::new();
 
         // 1. If `tsconfig.json` AND local `node_modules/.bin/tsc` exist, run real TypeScript compiler!
@@ -207,7 +224,7 @@ impl CheckProvider for TypeScriptAndSyntaxCheckProvider {
             return Ok(problems);
         }
 
-        // 2. Check `.js` / `.mjs` files via `node --check <file>` (works zero-npm-install on `minimal-node`!)
+        // 2. Check `.js` / `.mjs` files via `node --check <rel>` (relative to `root` so Node ESM on Windows never sees `\\?\`)
         let node_cmd_str = self
             .node_bin
             .as_ref()
@@ -222,7 +239,7 @@ impl CheckProvider for TypeScriptAndSyntaxCheckProvider {
             if matches!(ext, "js" | "mjs" | "cjs") {
                 let mut cmd = Command::new(&node_cmd_str);
                 cmd.arg("--check")
-                    .arg(&file_path)
+                    .arg(&rel)
                     .current_dir(&root)
                     .kill_on_drop(true)
                     .stdin(Stdio::null())
