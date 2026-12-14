@@ -56,28 +56,46 @@ const extDestDir = path.join(runtimesDir, "pi-extension-jooy");
 
 fs.mkdirSync(runtimesDir, { recursive: true });
 
-// 1. Deploy locked `@jooy/pi-runtime` via `pnpm deploy --prod --legacy`
-const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-execFileSync(
-  pnpmCmd,
-  ["--filter", "@jooy/pi-runtime", "deploy", "--prod", "--legacy", piDestDir],
-  {
-    cwd: repoRoot,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  },
-);
+function runPnpmDeploy(filterPkg, destDir) {
+  const deployArgs = [
+    "--config.node-linker=hoisted",
+    "--filter",
+    filterPkg,
+    "deploy",
+    "--prod",
+    "--legacy",
+    destDir,
+  ];
+
+  if (process.platform === "win32") {
+    const pathDirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+    const pnpmExe = pathDirs
+      .map((d) => path.join(d, "pnpm.exe"))
+      .find((candidate) => fs.existsSync(candidate));
+    if (pnpmExe) {
+      execFileSync(pnpmExe, deployArgs, { cwd: repoRoot, stdio: "inherit" });
+    } else {
+      const comspec = process.env.ComSpec || "cmd.exe";
+      const quoted = ["pnpm", ...deployArgs.map((a) => `"${a}"`)].join(" ");
+      execFileSync(comspec, ["/d", "/s", "/c", `"${quoted}"`], {
+        cwd: repoRoot,
+        stdio: "inherit",
+        windowsVerbatimArguments: true,
+      });
+    }
+  } else {
+    execFileSync("pnpm", deployArgs, { cwd: repoRoot, stdio: "inherit" });
+  }
+
+  // Remove empty `.pnpm` virtual-store metadata folder so paths stay short & symlink-free for Tauri bundlers
+  fs.rmSync(path.join(destDir, "node_modules", ".pnpm"), { recursive: true, force: true });
+}
+
+// 1. Deploy locked `@jooy/pi-runtime` via flat hoisted `pnpm deploy`
+runPnpmDeploy("@jooy/pi-runtime", piDestDir);
 
 // 2. Deploy `@jooy/pi-extension-jooy` (including its `typebox` runtime dependency!)
-execFileSync(
-  pnpmCmd,
-  ["--filter", "@jooy/pi-extension-jooy", "deploy", "--prod", "--legacy", extDestDir],
-  {
-    cwd: repoRoot,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  },
-);
+runPnpmDeploy("@jooy/pi-extension-jooy", extDestDir);
 
 const manifest = {
   schemaVersion: 1,

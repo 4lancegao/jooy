@@ -12,16 +12,35 @@ const targetDir = process.argv[2]
 fs.rmSync(targetDir, { recursive: true, force: true });
 fs.mkdirSync(path.dirname(targetDir), { recursive: true });
 
-const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-execFileSync(
-  pnpmCmd,
-  ["--filter", "@jooy/pi-runtime", "deploy", "--prod", "--legacy", targetDir],
-  {
-    cwd: repoRoot,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  },
-);
+const deployArgs = [
+  "--config.node-linker=hoisted",
+  "--filter",
+  "@jooy/pi-runtime",
+  "deploy",
+  "--prod",
+  "--legacy",
+  targetDir,
+];
+if (process.platform === "win32") {
+  const pathDirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const pnpmExe = pathDirs
+    .map((d) => path.join(d, "pnpm.exe"))
+    .find((candidate) => fs.existsSync(candidate));
+  if (pnpmExe) {
+    execFileSync(pnpmExe, deployArgs, { cwd: repoRoot, stdio: "inherit" });
+  } else {
+    const comspec = process.env.ComSpec || "cmd.exe";
+    const quoted = ["pnpm", ...deployArgs.map((a) => `"${a}"`)].join(" ");
+    execFileSync(comspec, ["/d", "/s", "/c", `"${quoted}"`], {
+      cwd: repoRoot,
+      stdio: "inherit",
+      windowsVerbatimArguments: true,
+    });
+  }
+} else {
+  execFileSync("pnpm", deployArgs, { cwd: repoRoot, stdio: "inherit" });
+}
+fs.rmSync(path.join(targetDir, "node_modules", ".pnpm"), { recursive: true, force: true });
 
 const deployedPkg = path.join(
   targetDir,

@@ -92,6 +92,17 @@ pub fn discover_headless_browser() -> Option<PathBuf> {
                 }
             }
         }
+        // Standard system paths when launched from a desktop entry / AppImage or stripped PATH (`TS-OOTB-01`).
+        candidates.extend([
+            PathBuf::from("/usr/bin/chrome-headless-shell"),
+            PathBuf::from("/usr/bin/google-chrome"),
+            PathBuf::from("/usr/bin/google-chrome-stable"),
+            PathBuf::from("/opt/google/chrome/chrome"),
+            PathBuf::from("/usr/bin/chromium"),
+            PathBuf::from("/usr/bin/chromium-browser"),
+            PathBuf::from("/snap/bin/chromium"),
+            PathBuf::from("/usr/bin/microsoft-edge"),
+        ]);
     }
 
     candidates.into_iter().find(|p| p.is_file())
