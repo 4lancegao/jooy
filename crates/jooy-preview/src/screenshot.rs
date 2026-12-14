@@ -93,11 +93,12 @@ pub fn discover_headless_browser() -> Option<PathBuf> {
             }
         }
         // Standard system paths when launched from a desktop entry / AppImage or stripped PATH (`TS-OOTB-01`).
+        // Prefer direct ELF binaries (`/opt/google/chrome/chrome`) ahead of `/usr/bin/*` shell wrappers.
         candidates.extend([
             PathBuf::from("/usr/bin/chrome-headless-shell"),
+            PathBuf::from("/opt/google/chrome/chrome"),
             PathBuf::from("/usr/bin/google-chrome"),
             PathBuf::from("/usr/bin/google-chrome-stable"),
-            PathBuf::from("/opt/google/chrome/chrome"),
             PathBuf::from("/usr/bin/chromium"),
             PathBuf::from("/usr/bin/chromium-browser"),
             PathBuf::from("/snap/bin/chromium"),
@@ -158,11 +159,19 @@ pub async fn capture_loopback_screenshot_png(
         cmd.arg("--no-sandbox").arg("--disable-dev-shm-usage");
     }
 
-    // Prevent headless Linux Chrome from hanging 25s attempting D-Bus `org.freedesktop.secrets` activation.
+    // Prevent headless Linux Chrome from hanging 25s attempting D-Bus `org.freedesktop.secrets` activation,
+    // and ensure `/usr/bin:/bin` is available if `browser_bin` is a distro shell wrapper calling `readlink`/`mkdir`.
     #[cfg(target_os = "linux")]
     {
+        let cur_path = std::env::var("PATH").unwrap_or_default();
+        let wrapper_safe_path = if cur_path.is_empty() {
+            "/usr/bin:/bin".to_owned()
+        } else {
+            format!("{cur_path}:/usr/bin:/bin")
+        };
         cmd.arg("--no-zygote")
-            .env("DBUS_SESSION_BUS_ADDRESS", "/dev/null");
+            .env("DBUS_SESSION_BUS_ADDRESS", "/dev/null")
+            .env("PATH", wrapper_safe_path);
     }
 
     let stderr_log_path = work_dir.join("browser-stderr.log");

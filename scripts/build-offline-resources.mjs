@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
  * Stages `resources/runtimes/` for Tauri v2 Slim & Full Offline Bundles (`M5-T04` / `TS-OOTB-04`):
- * - `--mode slim`: deploys locked `@jooy/pi-runtime` (`@earendil-works/pi-coding-agent@1.10.0`)
- *   and `packages/pi-extension-jooy` into `<out>/runtimes/`.
+ * - `--mode slim`: bundles locked `@jooy/pi-runtime` (`@earendil-works/pi-coding-agent@1.10.0`)
+ *   and `packages/pi-extension-jooy` into flat, symlink-free `<out>/runtimes/` directories using
+ *   pure Node `fs` traversal of the workspace's `pnpm` virtual store (zero `cmd.exe`/`pnpm` shell
+ *   shims, cross-drive `D:` -> `C:` safe on Windows, and `< 260` char `MAX_PATH` safe!).
  * - `--mode full`: stages `slim` PLUS portable Node 22 binary (`runtimes/node/`), optional Windows
  *   portable POSIX shell (`runtimes/posix-shell/`), optional `chrome-headless-shell`, and pre-warmed
  *   `pnpm-store` metadata so the Full Offline installer operates 100% air-gapped with zero network!
  */
 
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,16 +34,118 @@ const nodeBinOverride = parseArg("--node-bin");
 const posixShellDirOverride = parseArg("--posix-shell-dir");
 const headlessBrowserOverride = parseArg("--headless-browser");
 
-function copyDirRecursive(src, dst) {
+function copyPlainFilesRecursive(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
   for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
     if (ent.name === ".DS_Store" || ent.name === "node_modules") continue;
     const srcPath = path.join(src, ent.name);
     const dstPath = path.join(dst, ent.name);
     if (ent.isDirectory()) {
-      copyDirRecursive(srcPath, dstPath);
+      copyPlainFilesRecursive(srcPath, dstPath);
     } else if (ent.isFile()) {
       fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+}
+
+function listNodeModulesEntries(nmDir) {
+  if (!fs.existsSync(nmDir)) return [];
+  const results = [];
+  for (const ent of fs.readdirSync(nmDir, { withFileTypes: true })) {
+    if (ent.name.startsWith(".")) continue;
+    const full = path.join(nmDir, ent.name);
+    if (ent.name.startsWith("@")) {
+      if (!fs.statSync(full).isDirectory()) continue;
+      for (const sub of fs.readdirSync(full, { withFileTypes: true })) {
+        if (sub.name.startsWith(".")) continue;
+        results.push({
+          pkgName: `${ent.name}/${sub.name}`,
+          entryPath: path.join(full, sub.name),
+        });
+      }
+    } else {
+      results.push({ pkgName: ent.name, entryPath: full });
+    }
+  }
+  return results;
+}
+
+/**
+ * Pure-Node production dependency bundler traversing pnpm's content-addressed virtual store
+ * starting only from `workspacePkgDir`'s declared `dependencies` (excluding `devDependencies`).
+ * Produces a flat hoisted `node_modules` with nested conflict overrides where versions differ,
+ * zero symlinks/junctions, and full cross-volume (`D:` -> `C:`) support on Windows.
+ */
+function deployWorkspacePackageProduction(workspacePkgDir, destDir) {
+  copyPlainFilesRecursive(workspacePkgDir, destDir);
+
+  const pkgJson = JSON.parse(
+    fs.readFileSync(path.join(workspacePkgDir, "package.json"), "utf8"),
+  );
+  const prodDepNames = Object.keys(pkgJson.dependencies || {});
+  if (prodDepNames.length === 0) return;
+
+  const rootDestNm = path.join(destDir, "node_modules");
+  fs.mkdirSync(rootDestNm, { recursive: true });
+
+  // pkgName -> realPkgDir placed at root `destDir/node_modules/<pkgName>`
+  const hoistedByPkgName = new Map();
+  // `${targetPlacementDir}` set to avoid redundant copies
+  const materializedPlacements = new Set();
+  const visitedGraphEdges = new Set();
+  const queue = [];
+
+  for (const depName of prodDepNames) {
+    const linkPath = path.join(workspacePkgDir, "node_modules", ...depName.split("/"));
+    if (!fs.existsSync(linkPath)) {
+      throw new Error(
+        `Production dependency '${depName}' not installed at ${linkPath}; run 'pnpm install' first.`,
+      );
+    }
+    const realDepDir = fs.realpathSync(linkPath);
+    queue.push({ pkgName: depName, realDir: realDepDir, requesterDestDir: destDir });
+  }
+
+  while (queue.length > 0) {
+    const { pkgName, realDir, requesterDestDir } = queue.shift();
+    const existingHoistedReal = hoistedByPkgName.get(pkgName);
+
+    let placementDir;
+    if (!existingHoistedReal) {
+      hoistedByPkgName.set(pkgName, realDir);
+      placementDir = path.join(rootDestNm, ...pkgName.split("/"));
+    } else if (existingHoistedReal === realDir) {
+      placementDir = path.join(rootDestNm, ...pkgName.split("/"));
+    } else {
+      // Version conflict override: place directly under requester's local `node_modules`
+      placementDir = path.join(requesterDestDir, "node_modules", ...pkgName.split("/"));
+    }
+
+    if (!materializedPlacements.has(placementDir)) {
+      materializedPlacements.add(placementDir);
+      copyPlainFilesRecursive(realDir, placementDir);
+    }
+
+    const edgeKey = `${realDir}::${placementDir}`;
+    if (visitedGraphEdges.has(edgeKey)) continue;
+    visitedGraphEdges.add(edgeKey);
+
+    // In pnpm's `.pnpm/<id>/node_modules/<pkgName>`, sibling packages in that same `node_modules/`
+    // directory are `<pkgName>`'s exact resolved runtime dependencies.
+    const virtualNmDir = pkgName.startsWith("@")
+      ? path.dirname(path.dirname(realDir))
+      : path.dirname(realDir);
+
+    if (path.basename(virtualNmDir) === "node_modules") {
+      for (const sib of listNodeModulesEntries(virtualNmDir)) {
+        if (sib.pkgName === pkgName) continue;
+        const sibReal = fs.realpathSync(sib.entryPath);
+        queue.push({
+          pkgName: sib.pkgName,
+          realDir: sibReal,
+          requesterDestDir: placementDir,
+        });
+      }
     }
   }
 }
@@ -56,46 +159,17 @@ const extDestDir = path.join(runtimesDir, "pi-extension-jooy");
 
 fs.mkdirSync(runtimesDir, { recursive: true });
 
-function runPnpmDeploy(filterPkg, destDir) {
-  const deployArgs = [
-    "--config.node-linker=hoisted",
-    "--filter",
-    filterPkg,
-    "deploy",
-    "--prod",
-    "--legacy",
-    destDir,
-  ];
+// 1. Deploy locked `@jooy/pi-runtime` (`@earendil-works/pi-coding-agent@1.10.0`)
+deployWorkspacePackageProduction(
+  path.join(repoRoot, "packages", "pi-runtime"),
+  piDestDir,
+);
 
-  if (process.platform === "win32") {
-    const pathDirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
-    const pnpmExe = pathDirs
-      .map((d) => path.join(d, "pnpm.exe"))
-      .find((candidate) => fs.existsSync(candidate));
-    if (pnpmExe) {
-      execFileSync(pnpmExe, deployArgs, { cwd: repoRoot, stdio: "inherit" });
-    } else {
-      const comspec = process.env.ComSpec || "cmd.exe";
-      const quoted = ["pnpm", ...deployArgs.map((a) => `"${a}"`)].join(" ");
-      execFileSync(comspec, ["/d", "/s", "/c", `"${quoted}"`], {
-        cwd: repoRoot,
-        stdio: "inherit",
-        windowsVerbatimArguments: true,
-      });
-    }
-  } else {
-    execFileSync("pnpm", deployArgs, { cwd: repoRoot, stdio: "inherit" });
-  }
-
-  // Remove empty `.pnpm` virtual-store metadata folder so paths stay short & symlink-free for Tauri bundlers
-  fs.rmSync(path.join(destDir, "node_modules", ".pnpm"), { recursive: true, force: true });
-}
-
-// 1. Deploy locked `@jooy/pi-runtime` via flat hoisted `pnpm deploy`
-runPnpmDeploy("@jooy/pi-runtime", piDestDir);
-
-// 2. Deploy `@jooy/pi-extension-jooy` (including its `typebox` runtime dependency!)
-runPnpmDeploy("@jooy/pi-extension-jooy", extDestDir);
+// 2. Deploy `@jooy/pi-extension-jooy` (including its `typebox` runtime dependency)
+deployWorkspacePackageProduction(
+  path.join(repoRoot, "packages", "pi-extension-jooy"),
+  extDestDir,
+);
 
 const manifest = {
   schemaVersion: 1,
@@ -133,7 +207,7 @@ if (mode === "full") {
   // 4. Stage optional Windows portable POSIX shell if provided
   if (posixShellDirOverride && fs.existsSync(posixShellDirOverride)) {
     const destPosix = path.join(runtimesDir, "posix-shell");
-    copyDirRecursive(path.resolve(posixShellDirOverride), destPosix);
+    copyPlainFilesRecursive(path.resolve(posixShellDirOverride), destPosix);
     manifest.components.posixShell = "runtimes/posix-shell";
   }
 
