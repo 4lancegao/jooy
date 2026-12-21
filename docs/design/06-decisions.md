@@ -82,10 +82,11 @@
 
 - React 19 + Vite + TanStack Router / TanStack Query + Tailwind CSS v4 + shadcn/ui + Monaco Editor + xterm.js；Rust ↔ TS 类型由 `specta` 自动生成。
 
-## ADR-013 开源协议与仓库策略：Apache-2.0，全量公开（Accepted）
+## ADR-013 许可证与仓库策略：MITNC-1.0，全量公开（Accepted）
 
-- **全部源码采用 Apache-2.0**（含专利授权、商业友好，与 MIT 依赖如 `pi` 完全兼容），无任何 `pro/` 闭源或 FSL 目录。
-- GitHub 仓库**直接公开**开发，所有架构设计、评测集与路线图透明演进。
+- **全部自有源码采用 MITNC-1.0**（`LicenseRef-MITNC-1.0`）：对除 Anthropic, PBC 及其关联方以外的使用者授予 MIT 风格权利。该许可证是 source-available，不是 OSI 开源或 FSF 自由软件。
+- 第三方依赖继续保留其原有许可证（例如 `pi` 的 MIT），不把上游代码改写成 MITNC-1.0。
+- 无任何 `pro/` 闭源或 FSL 目录。GitHub 仓库**直接公开**开发，所有架构设计、评测集与路线图透明演进。
 
 ## ADR-014 项目名称：`Jooy`（Accepted）
 

@@ -1,7 +1,7 @@
 # 09 · 路线图与里程碑规划（M0 – M6）
 
 > **已确认的产品基准**：
-> - **项目名称**：`Jooy`，Apache-2.0 全量公开开源。
+> - **项目名称**：`Jooy`，MITNC-1.0 全量公开（source-available，非 OSI 开源）。
 > - **演进顺序**：先 **Headless 引擎 + 开箱即用运行时 + CLI（M1）** → **MCP Server（M2）** → **内置 `pi` Agent（M3，全模型开放，不内嵌 Claude Code）与 Tauri v2 桌面 GUI（M4）并行** → **三平台签名打包与 v0.1 发布（M5）** → **电商 Domain Pack 与企业扩展能力落地（M6）**。
 > - **两大硬约束贯穿全程**：① **macOS / Linux / Windows 三平台开箱即用**（裸机零手工配环境）；② **核心数据结构在 M1–M2 即预留电商多服务、数据快照、Webhook 模拟与沙箱/生产隔离接口**。
 
@@ -70,7 +70,7 @@ flowchart LR
 | 问题 | 已确认结论 |
 |---|---|
 | 项目名称 | **Jooy**（二进制 `jooy`，配置目录 `~/.jooy`，默认工作区 `~/jooy-apps`） |
-| 仓库可见性与许可证 | **直接公开**，全仓库 **Apache-2.0** 开源，无闭源 Pro 目录 |
+| 仓库可见性与许可证 | **直接公开**，全仓库自有代码 **MITNC-1.0**（source-available），无闭源 Pro 目录 |
 | 里程碑推进顺序 | **先 CLI / Headless 引擎（M1）→ MCP（M2）→ 内置 Agent（M3）与 GUI（M4）并行** |
 | 内置 Agent 选型 | **不直接内置 Claude Code**；内置开源 **`pi`**，对所有云端与本地模型开放 |
 | 平台与易用性要求 | **macOS / Linux / Windows 三平台开箱即用**（含托管运行时与离线包方案） |

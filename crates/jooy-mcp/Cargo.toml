@@ -2,7 +2,7 @@
 name = "jooy-mcp"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file = "../../LICENSE"
 rust-version.workspace = true
 
 [lints]
