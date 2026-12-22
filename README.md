@@ -70,4 +70,4 @@ jooy token create --label merchant-alpha --workspace ./tenants/alpha --profile s
 
 ## License
 
-Apache-2.0
+MITNC-1.0 (`LicenseRef-MITNC-1.0`). See [LICENSE](./LICENSE). This is source-available, not OSI open source.

@@ -2,7 +2,7 @@
   "name": "jooy-workspace",
   "version": "0.1.0",
   "private": true,
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "packageManager": "pnpm@10.6.5",
   "engines": {
     "node": ">=22.19.0"

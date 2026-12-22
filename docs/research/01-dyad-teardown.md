@@ -124,7 +124,7 @@ flowchart LR
 | **不可被 Agent 调用** | 没有 CLI、没有 MCP Server、没有本地 API。外部 Agent（Claude Code / Codex / Cursor / OpenClaw）只能把它当普通目录操作，拿不到预览、日志、截图、版本、部署这些能力 | **Agent-native**：同一套能力同时暴露为 GUI / CLI / MCP |
 | 体积与资源 | Electron 512 MB | Tauri + Rust，目标 Slim 安装包 < 35 MB（含内置 `pi` 运行时归档与模板） |
 | 无法 headless | 必须开 GUI；无法在服务器/CI/远程机器上跑 | 引擎是独立 daemon，GUI 只是客户端之一 |
-| Open-core | Pro 功能（Smart Context 等）在 FSL 下，且依赖 dyad 云 | 全部 Apache-2.0，零私有云依赖 |
+| Open-core | Pro 功能（Smart Context 等）在 FSL 下，且依赖 dyad 云 | 全部 MITNC-1.0，零私有云依赖 |
 | Linux 支持弱 | 官方主推 macOS / Windows | Tauri 三平台一致 |
 | 内部 Agent 自研、Pro 能力收费 | 内置 Agent 能力受 Pro 分层影响，模型接入需逐个适配 | 内置 Agent 直接用开源的 **pi**（MIT）：20+ provider、本地模型、订阅登录全部开放，不分付费层 |
 

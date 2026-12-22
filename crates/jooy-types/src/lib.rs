@@ -2155,7 +2155,7 @@ pub fn export_openrpc_json() -> String {
         "info": {
             "title": "Jooy Headless Engine OpenRPC API",
             "version": format!("{}.{}", CURRENT_PROTOCOL.major, CURRENT_PROTOCOL.minor),
-            "license": { "name": "Apache-2.0" }
+            "license": { "name": "LicenseRef-MITNC-1.0" }
         },
         "methods": methods,
     });

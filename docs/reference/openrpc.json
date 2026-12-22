@@ -1,7 +1,7 @@
 {
   "info": {
     "license": {
-      "name": "Apache-2.0"
+      "name": "LicenseRef-MITNC-1.0"
     },
     "title": "Jooy Headless Engine OpenRPC API",
     "version": "1.2"
